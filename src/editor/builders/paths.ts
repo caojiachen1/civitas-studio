@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GeometryCollector, solidRibbonGeometry, stripGeometry } from '../collector'
 import { getPathBundle, type PathSample } from '../geom'
-import type { RoadLayout } from '../roadNetwork'
+import { junctionCorners, roadSections, type RoadLayout } from '../roadNetwork'
 import { getPlainMaterial, getSurfaceMaterial } from '../../models/kit'
 import type { PathEntity } from '../types'
 import {
@@ -501,31 +501,46 @@ function decimateSamples(samples: PathSample[], step: number): PathSample[] {
   return result
 }
 
-function junctionPatchGeometry(center: [number,number], radius: number) {
-  const geo = new THREE.CircleGeometry(radius, 20)
-  geo.rotateX(-Math.PI / 2)
-  geo.translate(center[0], 0.056, center[1])
-  return geo
-}
-
-function junctionCurbGeometry(center: [number,number], radius: number, thickness = 0.16) {
-  const outer = new THREE.RingGeometry(radius, radius + thickness, 20)
-  outer.rotateX(-Math.PI / 2)
-  outer.translate(center[0], 0.062, center[1])
-  return outer
-}
-
-function addJunctionOverlay(col: GeometryCollector, layout: RoadLayout) {
-  for (const patch of layout.patches) {
-    let radius = 2.1
-    for (const arm of patch.arms) radius = Math.max(radius, arm.road.width / 2 + 1.2)
-    col.add(junctionPatchGeometry(patch.center, radius), asphalt)
-    if (patch.arms.some(arm => arm.road.sidewalk)) col.add(junctionCurbGeometry(patch.center, radius, 0.16), curbMat)
+function addJunctions(col: GeometryCollector, layout: RoadLayout, surface: THREE.Material) {
+  for (const node of layout.patches) {
+    const corners = junctionCorners(node)
+    const boundary = corners.flatMap(({frames}) => frames.map(({pos}) => new THREE.Vector2(pos.x,pos.z)))
+    // Triangulate the actual boundary, including concave returns. No asphalt
+    // beneath the sidewalks and no coplanar ribbons across the intersection.
+    const triangles = THREE.ShapeUtils.triangulateShape(boundary, [])
+    if (!triangles.length) continue
+    const area = new THREE.BufferGeometry()
+    area.setAttribute('position', new THREE.Float32BufferAttribute(boundary.flatMap(p => [p.x,0.052,p.y]),3))
+    area.setAttribute('uv', new THREE.Float32BufferAttribute(boundary.flatMap(p => [p.x,p.y]),2))
+    area.setIndex(triangles.flatMap(([a,b,c]) => [a,c,b]))
+    area.computeVertexNormals()
+    col.add(area,surface)
+    for (const {frames,sidewalkA,sidewalkB} of corners) {
+      if (frames.length<2) continue
+      col.add(stripGeometry(frames,-0.4,0,0.056),gutterMat)
+      if (!sidewalkA && !sidewalkB) {
+        col.add(stripGeometry(frames,0,0.55,0.028),bankEarth)
+        col.add(stripGeometry(frames,0.02,0.45,0.034),bankSand)
+        col.add(stripGeometry(frames,0,0.14,0.058),curbMat)
+        continue
+      }
+      const walk = sidewalkA && sidewalkB ? frames : frames.map(({pos,side},index) => {
+        const t = index/(frames.length-1)
+        const blend = sidewalkA ? 1-t : t
+        return {pos:pos.clone().setY(-0.09*(1-blend)),side:side.clone().multiplyScalar(0.33+0.67*blend)}
+      })
+      col.add(solidRibbonGeometry(walk,0,1.4,0.14,0.14,false),curbMat)
+      col.add(stripGeometry(walk,0.002,1.4,0.144),sidewalkMat)
+      col.add(stripGeometry(walk,-0.02,0.16,0.148),curbMat)
+      col.add(stripGeometry(walk,1.24,1.5,0.1475),curbMat)
+      if (sidewalkA && sidewalkB) col.add(stripGeometry(walk,0.26,0.58,0.15),tactileMat)
+    }
   }
 }
 
-function addRoadside(col: GeometryCollector, entity: PathEntity, halfWidth: number, layout?: RoadLayout) {
-  const { samples } = getPathBundle(entity)
+function addRoadSection(col: GeometryCollector, entity: PathEntity, samples: PathSample[],
+  spec: CarriagewaySpec, interactive: boolean) {
+  const halfWidth = entity.width/2
   const sw = 1.4
   const sidewalkTop = 0.14
   const surface = entity.style === 'stone' ? cobble : asphalt
@@ -555,11 +570,9 @@ function addRoadside(col: GeometryCollector, entity: PathEntity, halfWidth: numb
 
   col.add(stripGeometry(samples, -halfWidth, halfWidth, 0.052), surface)
 
-  const spec = carriagewaySpec(entity)
   addCarriagewayMarkings(col, samples, spec, 0.052, detailMaterials)
-  addRoadEdgeDetails(col, samples, spec, 0.052, detailMaterials)
-  if (entity.sidewalk) addSidewalkDetails(col, samples, spec, halfWidth, sidewalkTop, detailMaterials)
-  if (layout?.patches.length) addJunctionOverlay(col, layout)
+  addRoadEdgeDetails(col, samples, spec, 0.052, detailMaterials, interactive)
+  if (entity.sidewalk) addSidewalkDetails(col, samples, spec, halfWidth, sidewalkTop, detailMaterials, interactive)
 }
 
 function addFootpath(col: GeometryCollector, entity: PathEntity) {
@@ -608,7 +621,7 @@ function addBridge(col: GeometryCollector, entity: PathEntity, elevation: number
   addCarriagewayMarkings(
     col,
     samples,
-    { ...carriagewaySpec(entity), style: 'urban', crossings: false },
+    { ...carriagewaySpec(entity), style: 'urban' },
     0.035,
     detailMaterials,
   )
@@ -683,7 +696,6 @@ function addFence(col: GeometryCollector, entity: PathEntity) {
 }
 
 export interface PathBuildContext {
-  roads?: PathEntity[]
   layouts?: Map<string, RoadLayout>
   interactive?: boolean
 }
@@ -692,7 +704,12 @@ export function buildPath(entity: PathEntity, elevation: number, context?: PathB
   const col = new GeometryCollector()
   const { samples } = getPathBundle(entity)
   if (entity.pathType === 'road') {
-    addRoadside(col, entity, entity.width / 2, context?.layouts?.get(entity.id))
+    const layout = context?.layouts?.get(entity.id)
+    for (const section of roadSections(entity,layout)) {
+      const spec = {...carriagewaySpec(entity), start:section.start, end:section.end}
+      addRoadSection(col,entity,section.samples,spec,Boolean(context?.interactive))
+    }
+    if (layout?.patches.length) addJunctions(col,layout,entity.style === 'stone' ? cobble : asphalt)
   } else if (entity.pathType === 'footpath') {
     addFootpath(col, entity)
   } else if (entity.pathType === 'river') {

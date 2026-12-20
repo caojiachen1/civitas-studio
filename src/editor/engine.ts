@@ -1,5 +1,5 @@
 import { BuildingCache, type ShellView } from './buildingCache'
-import { roadNetwork, type RoadLayout } from './roadNetwork'
+import { nearestRoadPoint, roadNetwork, type RoadLayout } from './roadNetwork'
 import { relationalPathPoint, relationalRectCorner, relationalWallPoint } from './relationalSnap'
 import { cyclesPacket, type RenderOptions } from './cycles'
 import { objectScale } from './objectSize'
@@ -267,6 +267,8 @@ export class EditorScene {
   private wallEnds = new Map<string, WallEnds>()
   private buildings = new BuildingCache()
   private roadLayouts = new Map<string, RoadLayout>()
+  private previewRoads: THREE.Group[] = []
+  private simplifiedRoads = new Set<string>()
   private viewMap = new Map<string, EntityView>()
   private world = new THREE.Group()
   private ghostGroup = new THREE.Group()
@@ -795,7 +797,9 @@ export class EditorScene {
     if (entity.kind === 'wall') {
       group = buildWall(entity, openings, elevation, this.wallEnds.get(entity.id))
     } else if (entity.kind === 'path') {
-      group = buildPath(entity, elevation, { roads: Object.values(this.state.doc.entities).filter((e): e is PathEntity => e.kind === 'path'), layouts: this.roadLayouts })
+      const interactive = entity.pathType === 'road' && this.handleDrag?.ref.handle === 'path-point'
+      if (interactive) this.simplifiedRoads.add(entity.id)
+      group = buildPath(entity, elevation, { layouts: this.roadLayouts, interactive })
     } else if (entity.kind === 'slab') {
       group = buildSlab(entity, elevation)
     } else if (entity.kind === 'roof') {
@@ -915,6 +919,7 @@ export class EditorScene {
     const doc = this.state.doc
     const prevDoc = this.lastDoc
     if (force || prevDoc.customAssets !== doc.customAssets) this.refreshFootprints()
+    const previousLayouts = this.roadLayouts
     const roadChanged = force ||
       Object.values(prevDoc.entities).some(entity => entity.kind === 'path' && doc.entities[entity.id] !== entity) ||
       Object.values(doc.entities).some(entity => entity.kind === 'path' && prevDoc.entities[entity.id] !== entity)
@@ -955,6 +960,8 @@ export class EditorScene {
         levelMoved ||
         !existing ||
         existing.entity !== entity ||
+        (entity.kind === 'path' && (previousLayouts.get(id)?.key !== this.roadLayouts.get(id)?.key ||
+          (!this.handleDrag && this.simplifiedRoads.has(id)))) ||
         (entity.kind === 'wall' && changedWalls.has(id))
       if (existing && !mustRebuild) continue
       if (existing && !force && !levelMoved && existing.entity !== entity) {
@@ -970,6 +977,7 @@ export class EditorScene {
     for (const id of [...this.viewMap.keys()]) {
       if (!currentIds.has(id)) this.removeView(id)
     }
+    if (!this.handleDrag) this.simplifiedRoads.clear()
     this.lastDoc = doc
     this.applyVisibility()
     this.refreshSelection()
@@ -1477,6 +1485,7 @@ export class EditorScene {
     }
     this.ghostKey = ''
     this.ghostOwnGeometry = false
+    this.previewRoads.length = 0
   }
 
   private setGhostRaw(group: THREE.Group, key: string, ownGeometry: boolean) {
@@ -1669,7 +1678,9 @@ export class EditorScene {
     const fog = this.scene.fog
     const scale = usesDepthPass(visualStyle) && !this.rig.planLock ? Math.max(1,this.rig.distance/75) : 1
     const originalFog = fog instanceof THREE.Fog ? [fog.near,fog.far] : null
+    const replaced = !capture && this.ghostGroup.visible ? this.previewRoads.filter(g=>g.visible) : []
     try {
+      for (const group of replaced) group.visible = false
       if (fog instanceof THREE.Fog) {
         fog.near *= scale
         fog.far *= scale
@@ -1679,6 +1690,7 @@ export class EditorScene {
         performance.now() - this.lastMotion < 420) this.showDistantBuildings()
       this.linework.render(this.renderer, this.scene, camera, this.rig.planLock ? 'plan' : visualStyle, weight, fine, scale)
     } finally {
+      for (const group of replaced) group.visible = true
       for (const {group} of this.proxies) group.visible = true
       for (const batch of this.batches) batch.hide()
       this.batches.clear()
@@ -2492,7 +2504,13 @@ export class EditorScene {
       }
     }
     if (label) return { point, label }
-    const relational = relationalPathPoint(raw, this.pathDraft?.at(-1), this.allEntities(), this.state.doc.activeLevelId, radius)
+    if (!radius) return draftPoint(raw,this.pathDraft?.at(-1),this.state.settings,true)
+    const others = this.allEntities().filter(e=>e.id!==excludeId && e.kind==='path' && e.pathType===type)
+    if (type==='road') {
+      const junction = nearestRoadPoint(raw,others,this.state.doc.activeLevelId,radius)
+      if (junction) return {point:junction,label:'吸附到道路中心线'}
+    }
+    const relational = relationalPathPoint(raw, this.pathDraft?.at(-1), others, this.state.doc.activeLevelId, radius)
     if (relational) return { point: relational.point, label: relational.label }
     return draftPoint(raw, this.pathDraft?.at(-1), this.state.settings, this.shiftDown)
   }
@@ -2677,10 +2695,26 @@ export class EditorScene {
     this.setGhostRaw(group, key, true)
   }
 
-  private buildPathGhost(points: Vec2[], type: string, valid: boolean, closed = false) {
-    const path = this.makePathEntity(type, points, closed)
-    const key = `path|${type}|${closed}|${points.map((p) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`).join(';')}|${valid}`
+  private buildPathGhost(path: PathEntity, valid: boolean) {
+    const {points, pathType:type, closed} = path
+    const key = JSON.stringify([this.state.toolOptions.path,closed,points,valid])
     if (this.ghostKey === key) return
+    if (type === 'road' && valid) {
+      const roads = this.allEntities().filter((e): e is PathEntity =>
+        e.kind==='path' && e.pathType==='road' && e.levelId===path.levelId)
+      const layouts = roadNetwork([...roads,path])
+      const preview = new THREE.Group()
+      const replaced: THREE.Group[] = []
+      for (const road of [...roads,path]) {
+        if (road!==path && this.roadLayouts.get(road.id)?.key===layouts.get(road.id)?.key) continue
+        const view = this.viewMap.get(road.id)
+        if (view) replaced.push(view.group)
+        preview.add(buildPath(road,this.activeElevation(),{layouts,interactive:true}))
+      }
+      this.setGhostRaw(preview,key,true)
+      this.previewRoads = replaced
+      return
+    }
     // Drawing a road with the full detail builder rebuilds markings/drains/trees on
     // every pointer move; a single ribbon is enough for placement feedback.
     const bundle = getPathBundle(path)
@@ -2848,7 +2882,7 @@ export class EditorScene {
     const check = checkPathPlacement(path, this.allEntities())
     this.invalidReason = check.valid ? '' : check.reason
     this.showSnapMarker(snapped.point, check.valid)
-    this.buildPathGhost(previewPoints, type, check.valid, closing)
+    this.buildPathGhost(path, check.valid)
     this.publishHint()
   }
 
@@ -3371,6 +3405,7 @@ export class EditorScene {
     this.clearDraftGroup()
     this.clearGhost()
     this.hideSnapMarker()
+    if (this.simplifiedRoads.size) this.syncDocument()
     this.updateBaseHint()
     this.publishHint()
   }
@@ -3606,6 +3641,7 @@ export class EditorScene {
         useRuntime.getState().toast(result.reason || '调整后的位置无效，已还原', 'warn')
       }
     }
+    if (this.simplifiedRoads.size) this.syncDocument()
     this.dragStart = null
     this.handleDragHistory = false
     this.hideSnapMarker()

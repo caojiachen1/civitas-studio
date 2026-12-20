@@ -37,7 +37,8 @@ export interface CarriagewaySpec {
   lanes: number
   style: string
   closed?: boolean
-  crossings?: boolean
+  start?: boolean
+  end?: boolean
   seed: number
 }
 
@@ -192,12 +193,12 @@ function addDashes(
   }
 }
 
-/** Intersections are only decorated for a deterministic subset of roads. */
+// Keep a crossing and its stop line together. A short link between two
+// intersections must have enough room for both before either is painted.
 export function roadCrossingCenters(spec: CarriagewaySpec, total: number): number[] {
-  if (spec.crossings === false || spec.closed) return []
-  if (spec.style === 'stone' || spec.width < 4.6 || total < 38) return []
-  if (hash01(spec.seed, 3) > 0.35) return []
-  return [4.9, total - 4.9]
+  const count = Number(!!spec.start) + Number(!!spec.end)
+  if (!count || spec.style === 'stone' || spec.width < 3 || total < count*4.5) return []
+  return [...(spec.start ? [1.75] : []), ...(spec.end ? [total-1.75] : [])]
 }
 
 function addCrossing(
@@ -209,15 +210,16 @@ function addCrossing(
   nearStart: boolean,
   m: PathDetailMaterials,
 ) {
-  const span = 4.4
-  const barWidth = 0.52
-  const pitch = 1.12
-  for (let i = 0; i < 4; i++) {
-    const d0 = center - span / 2 + i * pitch
-    addBand(col, samples, d0, d0 + barWidth, -half + 0.55, half - 0.55, y + 0.0012, m.lineWhite)
+  // Zebra stripes run along traffic direction. Stop bars span only the
+  // approaching half of a right-hand traffic road.
+  const count = Math.max(3,Math.round((2*half-0.9)/0.76))
+  const pitch = (2*half-0.9)/count
+  for (let i = 0; i < count; i++) {
+    const x = -half + 0.45 + (i+0.5)*pitch
+    addLiveStrip(col,samples,center-1.4,center+1.4,x-pitch*0.27,x+pitch*0.27,y,m.lineWhite,0.6)
   }
-  const stop = nearStart ? center - span / 2 - 0.95 : center + span / 2 + 0.55
-  addBand(col, samples, stop, stop + 0.38, -half + 0.55, half - 0.55, y + 0.0012, m.lineWhite)
+  const stop = nearStart ? center+2.03 : center-2.35
+  addBand(col,samples,stop,stop+0.32,nearStart ? 0.14 : -half+0.45,nearStart ? half-0.45 : -0.14,y,m.lineWhite)
 }
 
 /** Lane markings, crossings and reflective studs. */
@@ -235,6 +237,16 @@ export function addCarriagewayMarkings(
   const stone = spec.style === 'stone'
 
   if (!stone) {
+    const centers = roadCrossingCenters(spec,total)
+    if (centers.length) {
+      for (const center of centers) addCrossing(col,samples,center,half,y,center<total/2,m)
+      const from = spec.start ? 4.16 : 0
+      const to = spec.end ? total-4.16 : total
+      if (to-from<0.5) return
+      const frame = (distance:number) => ({...samples[0],...pointAtDistance(samples,distance),distance})
+      samples = [frame(from), ...samples.filter(s => s.distance>from && s.distance<to), frame(to)]
+        .map(s => ({...s,distance:s.distance-from}))
+    }
     if (spec.lanes >= 4) {
       addContinuousLine(col, samples, -0.16, 0.11, y, m.lineYellow)
       addContinuousLine(col, samples, 0.16, 0.11, y, m.lineYellow)
@@ -250,12 +262,10 @@ export function addCarriagewayMarkings(
     addContinuousLine(col, samples, -edge, 0.12, y, m.lineWhite)
     addContinuousLine(col, samples, edge, 0.12, y, m.lineWhite)
 
-    const centers = roadCrossingCenters(spec, total)
-    for (const center of centers) addCrossing(col, samples, center, half, y, center < total / 2, m)
 
     const studLines = spec.lanes >= 4 ? [-edge, -half / 2, half / 2, edge] : [-edge, edge]
     studLines.forEach((offset, lineIndex) => {
-      for (let d = 5.5 + lineIndex * 3.1; d < total - 2.5; d += 15) {
+      for (let d = 5.5 + lineIndex * 3.1; d < pathTotal(samples) - 2.5; d += 15) {
         addBand(col, samples, d, d + 0.18, offset - 0.055, offset + 0.055, y + 0.002, m.stud)
       }
     })
@@ -285,6 +295,7 @@ export function addRoadEdgeDetails(
   spec: CarriagewaySpec,
   surfaceY: number,
   m: PathDetailMaterials,
+  interactive = false,
 ) {
   const total = pathTotal(samples)
   if (samples.length < 2 || total < 1) return
@@ -294,6 +305,7 @@ export function addRoadEdgeDetails(
   col.add(stripGeometry(samples, -half, -half + gutter, y), m.gutter)
   col.add(stripGeometry(samples, half - gutter, half, y), m.gutter)
 
+  if (interactive) return
   for (const sideSign of [-1, 1]) {
     const lateral = sideSign * (half - gutter * 0.55)
     let distance = sideSign > 0 ? 6.5 : 17.5
@@ -367,12 +379,14 @@ export function addSidewalkDetails(
   half: number,
   topY: number,
   m: PathDetailMaterials,
+  interactive = false,
 ) {
   const total = pathTotal(samples)
-  if (samples.length < 2 || total < 2.5) return
+  if (samples.length < 2) return
   col.add(stripGeometry(samples, half + 0.26, half + 0.58, topY + 0.01), m.tactile)
   col.add(stripGeometry(samples, -half - 0.58, -half - 0.26, topY + 0.01), m.tactile)
 
+  if (interactive || total < 2.5) return
   const crossings = roadCrossingCenters(spec, total)
   const nearCrossing = (distance: number) => crossings.some((center) => Math.abs(distance - center) < 3.1)
 
@@ -391,7 +405,7 @@ export function addSidewalkDetails(
   for (const center of crossings) {
     for (const sideSign of [-1, 1]) {
       for (const endSign of [-1, 1]) {
-        const distance = center + endSign * 2.45
+        const distance = center + endSign * 1.4
         addBand(
           col,
           samples,

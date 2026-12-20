@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { clamp, getPathBundle, type PathSample } from './geom'
+import { clamp, getPathBundle, projectPointOnSegment, type PathSample } from './geom'
 import type { Entity, PathEntity, Vec2 } from './types'
 
 interface Branch {
@@ -22,6 +22,7 @@ export interface RoadLayout {
   key: string
 }
 interface Contact {
+  levelId: string
   center: Vec2
   legs: Map<PathEntity,number>
 }
@@ -47,24 +48,47 @@ function at(road: PathEntity, d: number): PathSample {
 
 // Broad phase on the actual spline envelope. Straight roads need just one
 // segment. Work in arc distances so cuts and markings share the same seams.
+const lines = new WeakMap<PathEntity, {road: PathEntity; points: PathSample[]; bounds: THREE.Box3}>()
 function centerline(road: PathEntity) {
+  const cached = lines.get(road)
+  if (cached) return cached
   const {samples}=getPathBundle(road)
-  const points = road.points.length === 2
-    ? [samples[0], samples[samples.length - 1]]
-    : samples.length > 160
-      ? [...samples.filter((_, i) => i % Math.ceil(samples.length / 160) === 0), samples[samples.length - 1]]
-      : samples
+  const points = road.points.length === 2 ? [samples[0], samples[samples.length - 1]] : samples
   const bounds = new THREE.Box3()
   for (const s of points) bounds.expandByPoint(s.pos)
-  return {road,points,bounds:bounds.expandByScalar(eps)}
+  const line = {road,points,bounds:bounds.expandByScalar(eps)}
+  lines.set(road,line)
+  return line
+}
+
+// Snap to exactly the same polyline used for the intersection calculation,
+// including the closing segment of a loop and the bends between control points.
+export function nearestRoadPoint(raw: Vec2, roads: Entity[], levelId: string, radius: number, exclude?: string) {
+  let best: Vec2 | undefined
+  for (const road of roads) {
+    if (road.kind !== 'path' || road.pathType !== 'road' || road.id === exclude ||
+        road.levelId !== levelId || road.points.length < 2) continue
+    const { points, bounds } = centerline(road)
+    if (raw[0]<bounds.min.x-radius || raw[0]>bounds.max.x+radius ||
+        raw[1]<bounds.min.z-radius || raw[1]>bounds.max.z+radius) continue
+    for (let i=1; i<points.length; i++) {
+      const a=points[i-1].pos, b=points[i].pos
+      const hit=projectPointOnSegment(raw,[a.x,a.z],[b.x,b.z])
+      if (hit.distance >= radius) continue
+      best=hit.point
+      radius=hit.distance
+    }
+  }
+  return best
 }
 
 function contacts(a: ReturnType<typeof centerline>, b: ReturnType<typeof centerline>, nodes: Contact[]) {
   if (a.road.levelId!==b.road.levelId || !a.bounds.intersectsBox(b.bounds)) return
   const add = (x:number,z:number,da:number,db:number) => {
-    let node = nodes.find(n=>Math.hypot(n.center[0]-x,n.center[1]-z)<0.002)
+    const levelId = a.road.levelId
+    let node = nodes.find(n=>n.levelId === levelId && Math.hypot(n.center[0]-x,n.center[1]-z)<0.002)
     if (!node) {
-      node={center:[x,z],legs:new Map()}
+      node={center:[x,z],levelId,legs:new Map()}
       nodes.push(node)
     }
     node.legs.set(a.road,da)
@@ -133,9 +157,9 @@ export function roadNetwork(entities: Entity[]): Map<string,RoadLayout> {
       if (gap>Math.PI-0.01 || gap<0.01) continue
       const cos=Math.cos(gap), sin=Math.sin(gap)
       // Set each cut beyond the intersection of the two offset curb lines.
-      const radius=clamp(Math.min(a.road.width,b.road.width)*0.45,1.6,4)
-      a.reach=Math.max(a.reach,(b.road.width+a.road.width*cos)/(2*sin)+radius)
-      b.reach=Math.max(b.reach,(a.road.width+b.road.width*cos)/(2*sin)+radius)
+      const run=cornerRadius(a,b)/Math.tan(gap/2)
+      a.reach=Math.max(a.reach,(b.road.width+a.road.width*cos)/(2*sin)+run)
+      b.reach=Math.max(b.reach,(a.road.width+b.road.width*cos)/(2*sin)+run)
     }
     const owner=arms.reduce((a,b)=>a.road.width>b.road.width ||
       (a.road.width===b.road.width && a.road.id<b.road.id) ? a : b).road
@@ -165,6 +189,59 @@ export function roadNetwork(entities: Entity[]): Map<string,RoadLayout> {
       [a.road.width,a.road.sidewalk,a.direction,a.mouth.pos,a.mouth.side]))])
   }
   return layouts
+}
+
+function cornerRadius(a: Branch, b: Branch) {
+  return clamp(Math.min(a.road.width,b.road.width)*0.48,2.4,7.5)
+}
+
+// Traverse the pavement boundary in increasing X/Z angle. Each corner starts
+// and ends on the exact offset vertices of two adjacent clipped road ribbons.
+export function junctionCorners(node: Junction) {
+  return node.arms.map((a,i) => {
+    const b = node.arms[(i+1)%node.arms.length]
+    const u = a.mouth.flatTangent.clone().multiplyScalar(-a.direction)
+    const v = b.mouth.flatTangent.clone().multiplyScalar(b.direction)
+    const p = a.mouth.pos.clone().addScaledVector(a.mouth.side,-a.direction*a.road.width/2)
+    const q = b.mouth.pos.clone().addScaledVector(b.mouth.side,b.direction*b.road.width/2)
+    const cross = (x: THREE.Vector3, y: THREE.Vector3) => x.x*y.z-x.z*y.x
+    const delta = q.clone().sub(p)
+    const det = cross(u,v)
+    const turn = Math.atan2(det,u.dot(v))
+    const frames: {pos:THREE.Vector3; side:THREE.Vector3}[] = []
+    const add = (pos: THREE.Vector3, tangent: THREE.Vector3) => {
+      if (frames.length && frames.at(-1)!.pos.distanceToSquared(pos)<1e-12) return
+      frames.push({pos,side:new THREE.Vector3(tangent.z,0,-tangent.x).normalize()})
+    }
+    add(p,u)
+    const da = det ? cross(delta,v)/det : 0
+    const db = det ? cross(u,delta)/det : 0
+    if (Math.abs(det)>0.005 && Math.min(da,db)>0.01 && Math.max(da,db)<delta.length()*3) {
+      const k = Math.tan(Math.abs(turn)/2)
+      const run = Math.min(da,db,turn>0 ? Infinity : cornerRadius(a,b)*k)
+      const start = p.clone().addScaledVector(u, da-run)
+      const radius = run/k
+      const normal = new THREE.Vector3(-u.z,0,u.x).multiplyScalar(Math.sign(turn))
+      const count = Math.max(4,Math.ceil(Math.abs(turn)*12))
+      for (let n=0;n<=count;n++) {
+        const t = Math.abs(turn)*n/count
+        const pos = start.clone().addScaledVector(u, radius*Math.sin(t))
+          .addScaledVector(normal, radius*(1-Math.cos(t)))
+        add(pos,u.clone().multiplyScalar(Math.cos(t)).addScaledVector(normal,Math.sin(t)))
+      }
+      // Cap the inside offset at tight corners to prevent folded sidewalks.
+      if (turn<0 && radius<1.6) {
+        for (const f of frames.slice(1)) f.side.multiplyScalar(Math.max(0.01,radius/1.6))
+      }
+    } else if (delta.lengthSq()>0.001) {
+      // Straight-through kerb at a T, or a transition to a wider road.
+      const d = delta.length()/3
+      const curve = new THREE.CubicBezierCurve3(p,p.clone().addScaledVector(u,d),q.clone().addScaledVector(v,-d),q)
+      for (let n=1;n<16;n++) add(curve.getPoint(n/16),curve.getTangent(n/16))
+    }
+    add(q,v)
+    return {frames, sidewalkA:a.road.sidewalk, sidewalkB:b.road.sidewalk}
+  })
 }
 
 export function roadSections(road: PathEntity, layout?: RoadLayout) {

@@ -339,7 +339,7 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
       const wallOpenings = openings.filter((item) => item.wallId === entity.id)
       object = buildWall(entity, wallOpenings, levels.get(entity.levelId) ?? 0, joints.get(entity.id))
     } else if (entity.kind === 'path') {
-      object = buildPath(entity, levels.get(entity.levelId) ?? 0, { roads: entities.filter((e): e is import('./types').PathEntity => e.kind === 'path'), layouts: roadLayouts })
+      object = buildPath(entity, levels.get(entity.levelId) ?? 0, { layouts: roadLayouts })
     } else if (entity.kind === 'slab') {
       object = buildSlab(entity, levels.get(entity.levelId) ?? 0)
     } else if (entity.kind === 'roof') {

@@ -41,8 +41,9 @@ const { wallSection, SectionCaps } = await load('editor/section')
 const { buildWall } = await load('editor/builders/walls')
 const { buildExportScene } = await load('editor/fileIO')
 const { snapLength, snapFractions, relationalWallPoint, relationalRectCorner } = await load('editor/relationalSnap')
-const { roadNetwork } = await load('editor/roadNetwork')
+const { roadNetwork, roadSections, junctionCorners, nearestRoadPoint } = await load('editor/roadNetwork')
 const { buildPath } = await load('editor/builders/paths')
+const { roadCrossingCenters } = await load('editor/builders/roadDetails')
 const { BuildingCache, shellKey } = await load('editor/buildingCache')
 
 const get = useEditor.getState
@@ -178,7 +179,7 @@ test('roads create one fused junction patch and do not duplicate the node', () =
   const patched = [...layouts.values()].filter(l => l.patches.length)
   assert.equal(patched.length, 1)
   assert.equal(patched[0].patches.length, 1)
-  const group = buildPath(roads[0], 0, { roads, layouts })
+  const group = buildPath(roads[0], 0, { layouts })
   assert.ok(group.children.length >= 3)
   group.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
 })
@@ -193,6 +194,90 @@ test('T and angled road contacts share one layout without duplicate patches', ()
   const owners = [...layouts.values()].filter(layout => layout.patches.length)
   assert.equal(owners.length, 1)
   assert.equal(owners[0].patches[0].arms.length, 4)
+})
+
+const testRoad = (id,points,width=7,extra={}) => ({
+  id,kind:'path',levelId,pathType:'road',points,width,style:'urban',
+  sidewalk:true,lanes:2,bridgeHeight:0,railings:false,...extra,
+})
+
+test('junctions clip approaches at matching vertices and keep the carriageway free of kerbs', () => {
+  for (const points of [[[0,-40],[0,40]], [[0,0],[0,40]], [[-20,-40],[20,40]]]) {
+    const roads=[testRoad('main',[[-40,0],[40,0]],14),testRoad('branch',points,7)]
+    const layouts=roadNetwork(roads)
+    const node=[...layouts.values()].flatMap(l=>l.patches)[0]
+    const corners=junctionCorners(node)
+    for (const [i,corner] of corners.entries()) {
+      const arm=node.arms[i], next=node.arms[(i+1)%node.arms.length]
+      assert.ok(corner.frames[0].pos.distanceTo(arm.mouth.pos.clone().addScaledVector(arm.mouth.side,-arm.direction*arm.road.width/2))<1e-9)
+      assert.ok(corner.frames.at(-1).pos.distanceTo(next.mouth.pos.clone().addScaledVector(next.mouth.side,next.direction*next.road.width/2))<1e-9)
+      for (const frame of corner.frames) assert.ok([...frame.pos.toArray(),...frame.side.toArray()].every(Number.isFinite))
+    }
+    const group=new THREE.Group()
+    for (const road of roads) {
+      const sections=roadSections(road,layouts.get(road.id))
+      assert.ok(sections.length)
+      for (const section of sections) {
+        near(section.samples[0].distance,0)
+        assert.ok(section.samples.at(-1).distance>0)
+        assert.ok(section.start || section.end)
+      }
+      group.add(buildPath(road,0,{layouts}))
+    }
+    group.updateMatrixWorld(true)
+    for (const [x,z] of [[0,0],[1,1],[-1,-1]]) {
+      const ray=new THREE.Raycaster(new THREE.Vector3(x,10,z),new THREE.Vector3(0,-1,0))
+      const hits=ray.intersectObject(group,true)
+      assert.ok(hits.length)
+      assert.ok(Math.abs(hits[0].point.y-0.052)<1e-6)
+    }
+    group.traverse(o=>{if(o.isMesh)o.geometry.dispose()})
+  }
+})
+
+test('road edits invalidate neighbours and crossings are tied to actual junctions', () => {
+  const a=testRoad('a',[[-35,0],[35,0]],12)
+  const b=testRoad('b',[[0,-35],[0,35]],7)
+  const before=roadNetwork([a,b])
+  const after=roadNetwork([a,{...b,width:10}])
+  assert.notEqual(before.get('a').key,after.get('a').key)
+  assert.notEqual(before.get('b').key,after.get('b').key)
+  assert.equal(roadNetwork([a]).size,0)
+  assert.deepEqual(roadCrossingCenters(a,70),[])
+  assert.deepEqual(roadCrossingCenters({...a,start:true,end:true},30),[1.75,28.25])
+  assert.deepEqual(roadCrossingCenters({...a,start:true,end:true},8),[])
+  // Identical plan coordinates on another level must be independent nodes.
+  const upper=[a,b].map(r=>({...r,id:r.id+'-upper',levelId:'upper'}))
+  const nodes=[...roadNetwork([a,b,...upper]).values()].flatMap(l=>l.patches)
+  assert.equal(nodes.length,2)
+  assert.ok(nodes.every(node=>new Set(node.arms.map(a=>a.road.levelId)).size===1))
+})
+
+test('endpoint joins, closed curves and width transitions use finite road geometry', () => {
+  const sets=[
+    [testRoad('a',[[-25,0],[0,0]],7),testRoad('b',[[0,0],[25,0]],10)],
+    [testRoad('a',[[-25,0],[0,0]],7),testRoad('b',[[0,0],[0,25]],10)],
+    [testRoad('loop',[[-25,-25],[25,-25],[25,25],[-25,25]],7,{closed:true}),
+      testRoad('through',[[-60,0],[60,0]],10)],
+  ]
+  for (const roads of sets) {
+    const layouts=roadNetwork(roads)
+    assert.ok(layouts.size)
+    for (const road of roads) {
+      const group=buildPath(road,0,{layouts})
+      group.traverse(o=>{
+        if(!o.isMesh) return
+        assert.ok(Array.from(o.geometry.attributes.position.array).every(Number.isFinite))
+        o.geometry.dispose()
+      })
+    }
+  }
+  const curved=testRoad('curved',[[-20,0],[0,-8],[20,0]])
+  const point=nearestRoadPoint([0,-7.9],[curved],levelId,0.3)
+  assert.ok(point)
+  assert.ok(roadNetwork([curved,testRoad('tee',[[0,-25],point])]).size)
+  assert.equal(nearestRoadPoint([0,-7.9],[curved],levelId,0.3,'curved'),undefined)
+  assert.equal(nearestRoadPoint([0,-7.9],[curved],'upper',0.3),undefined)
 })
 
 test('room faces exclude exterior, preserve shared walls, and split crossing partitions', () => {

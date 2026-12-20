@@ -155,10 +155,10 @@ node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift_id","allA
 
 During interactive edits, keep snapping enabled and use Shift for an intentional free placement. Placement combines grid, endpoints, midpoints, same-axis alignment, parallel/perpendicular directions, and equal or fractional lengths from nearby walls and roads. Common fractions include 1/2, 1/3, 2/3, 1/4 and 3/4, and the cursor hint reports the active relation.
 
-Roads on one level are analysed as a network. Crossings and endpoint contacts receive one fused carriageway and curb patch so separate road ribbons do not leave an untrimmed overlap. Validate straight, T-shaped, angled and unequal-width junctions before adding detailed street furniture.
+Roads on one level form a network. Junctions trim the approach meshes and join them with one triangulated carriageway, rounded kerbs and continuous sidewalks. Crossings and incoming stop lines follow actual junction mouths. Endpoints snap to the sampled centreline, including curved roads. Placement previews and endpoint drags rebuild affected neighbours, with full street furniture restored on release. Test four-way, T, angled and unequal-width junctions, removal, undo and cancelled drags.
 
 During motion, architectural and graphite views keep FXAA and MSAA active. Adaptive quality reduces distant building geometry, shadow refresh frequency and linework detail before it reduces anti-aliasing. Cached building silhouette proxies are used only for distant unselected buildings while moving. Captures, selected buildings and idle refinement restore full geometry.
 
-For performance QA, use `get_scene` render diagnostics and compare orbit and pan FPS, draw calls and triangles in a dense scene. Record `getRenderDiagnostics()` values with the result.
+For performance QA, inspect `get_scene.render` for the actual GPU renderer, FPS, draw calls, triangles, pixel ratio and MSAA samples. The Windows desktop requests the high-performance GPU at WebView2 startup. Confirm the returned GPU name. Distant repeated shells use instanced geometry during motion, while selection, captures and idle refinement retain the complete model. All nine viewport styles run MSAA and FXAA with bounded sharpening. Record viewport dimensions and scene composition with benchmarks.
 
 For deeper API semantics read `references/api.md`; for step-by-step modeling sessions read `references/workflows.md`.
