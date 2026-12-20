@@ -9,6 +9,7 @@ export interface Toast {
 }
 
 export interface PerfStats {
+  gpu?: string
   fps: number
   drawCalls: number
   triangles: number

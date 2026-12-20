@@ -20,7 +20,7 @@
         "resizable": true,
         "fullscreen": false,
         "maximized": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --force-renderer-accessibility",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --force-renderer-accessibility --force-high-performance-gpu",
         "center": true,
         "theme": "Dark",
         "backgroundColor": "#202020"

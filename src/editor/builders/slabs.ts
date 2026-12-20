@@ -131,8 +131,8 @@ function getTopMaterial(style: SlabStyle): THREE.MeshStandardMaterial {
   if (existing) return existing
   const def = SLAB_STYLES.find((s) => s.id === style) ?? SLAB_STYLES[0]
   const mat = new THREE.MeshStandardMaterial({
-    map: makeTexture(style),
-    color: '#ffffff',
+    map: typeof document === 'undefined' ? null : makeTexture(style),
+    color: typeof document === 'undefined' ? def.color : '#ffffff',
     roughness: def.roughness,
     metalness: 0,
   })

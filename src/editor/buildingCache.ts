@@ -12,7 +12,10 @@ export function shellKey(b: BuildingEntity) {
   for (const e of Object.values(entities)) {
     if (e.kind === 'opening' && walls.has(e.wallId)) {
       parts.push({ ...e, id: undefined, wallId: walls.get(e.wallId) })
-    } else if (e.kind === 'roof' || e.kind === 'slab' || (e.kind === 'wall' && walls.has(e.id))) {
+    } else if (e.kind === 'slab') {
+      parts.push({ ...e, id: undefined, levelId: floors.get(e.levelId),
+        holes: e.holes?.map(hole => ({ ...hole, id: undefined })) })
+    } else if (e.kind === 'roof' || (e.kind === 'wall' && walls.has(e.id))) {
       parts.push({ ...e, id: walls.get(e.id), levelId: floors.get(e.levelId) })
     }
   }
@@ -55,12 +58,60 @@ function distantShell(group: THREE.Group) {
 
 export interface ShellView {
   group: THREE.Group
-  proxy: THREE.Mesh
+  batch: ShellBatch
   release: () => void
 }
 
+// One dynamic instance buffer per shared shell. The editor still picks the
+// original groups. Only visible instances are submitted during navigation.
+class ShellBatch {
+  private mesh?: THREE.InstancedMesh
+  private paint: THREE.Material
+  private geometry: THREE.BufferGeometry
+  refs = 0
+
+  constructor(geometry: THREE.BufferGeometry, paint: THREE.Material) {
+    this.geometry = geometry
+    this.paint = paint
+  }
+
+  append(group: THREE.Group) {
+    if (!this.geometry.attributes.position.count || !group.parent) return false
+    if (!this.mesh || this.mesh.instanceMatrix.count < this.refs) {
+      this.mesh?.removeFromParent()
+      this.mesh?.dispose()
+      this.mesh = new THREE.InstancedMesh(this.geometry, this.paint, 2 ** Math.ceil(Math.log2(this.refs)))
+      this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      this.mesh.frustumCulled = false
+      this.mesh.castShadow = this.mesh.receiveShadow = true
+      this.mesh.count = 0
+      group.parent.add(this.mesh)
+    }
+    group.updateMatrix()
+    this.mesh.setMatrixAt(this.mesh.count++, group.matrix)
+    this.mesh.visible = true
+    return true
+  }
+
+  upload() {
+    if (this.mesh) this.mesh.instanceMatrix.needsUpdate = true
+  }
+
+  hide() {
+    if (!this.mesh) return
+    this.mesh.visible = false
+    this.mesh.count = 0
+  }
+
+  dispose() {
+    this.mesh?.removeFromParent()
+    this.mesh?.dispose()
+    this.geometry.dispose()
+  }
+}
+
 export class BuildingCache {
-  private entries = new Map<string, {source: THREE.Group; proxy: THREE.BufferGeometry; refs: number}>()
+  private entries = new Map<string, {source: THREE.Group; batch: ShellBatch}>()
   private paint = new THREE.MeshStandardMaterial({vertexColors:true, roughness:0.82, side:THREE.DoubleSide})
 
   acquire(entity: BuildingEntity): ShellView {
@@ -68,20 +119,17 @@ export class BuildingCache {
     let shared = this.entries.get(key)
     if (!shared) {
       const source = buildBuildingShell(entity)
-      shared = {source, proxy: distantShell(source), refs:0}
+      shared = {source, batch: new ShellBatch(distantShell(source),this.paint)}
       this.entries.set(key,shared)
     }
     const entry = shared
-    entry.refs++
+    entry.batch.refs++
     const group = entry.source.clone()
-    const proxy = new THREE.Mesh(entry.proxy,this.paint)
-    proxy.castShadow = proxy.receiveShadow = true
-    proxy.visible = false
-    return {group,proxy,release: () => {
-      proxy.removeFromParent()
-      if (--entry.refs) return
+    for (const mesh of group.children) mesh.matrixAutoUpdate = false
+    return {group,batch:entry.batch,release: () => {
+      if (--entry.batch.refs) return
       for (const mesh of entry.source.children) if (mesh instanceof THREE.Mesh) mesh.geometry.dispose()
-      entry.proxy.dispose()
+      entry.batch.dispose()
       this.entries.delete(key)
     }}
   }

@@ -43,6 +43,7 @@ const { buildExportScene } = await load('editor/fileIO')
 const { snapLength, snapFractions, relationalWallPoint, relationalRectCorner } = await load('editor/relationalSnap')
 const { roadNetwork } = await load('editor/roadNetwork')
 const { buildPath } = await load('editor/builders/paths')
+const { BuildingCache, shellKey } = await load('editor/buildingCache')
 
 const get = useEditor.getState
 const initial = get()
@@ -138,6 +139,34 @@ test('relational snapping preserves equal lengths, fractions, axes and rectangle
   assert.equal(axis?.label, '同 X 轴对齐')
   const rect = relationalRectCorner([0,0], [2.98,1.98], entities, levelId, 0.08)
   assert.deepEqual(rect?.point, [3,2])
+})
+
+test('distant shells instance identical geometry and release only after the last building', () => {
+  const a = createBuildingEntity('villa', levelId, 0, 0)
+  const b = createBuildingEntity('villa', levelId, 10, 20, 1)
+  assert.equal(shellKey(a), shellKey(b))
+  const cache = new BuildingCache(), world = new THREE.Group()
+  const first = cache.acquire(a), second = cache.acquire(b)
+  assert.equal(first.batch, second.batch)
+  world.add(first.group, second.group)
+  second.group.position.set(10,0,20)
+  for (const view of [first,second]) assert.ok(view.batch.append(view.group))
+  first.batch.upload()
+  const mesh = world.children.find(m => m.isInstancedMesh)
+  assert.equal(mesh.count,2)
+  const matrix = new THREE.Matrix4()
+  mesh.getMatrixAt(1,matrix)
+  assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(matrix).toArray(),[10,0,20])
+  first.batch.hide()
+  assert.equal(mesh.visible,false)
+  assert.equal(mesh.count,0)
+  first.release()
+  assert.equal(mesh.parent,world)
+  second.release()
+  assert.equal(mesh.parent,null)
+  cache.dispose()
+  Object.values(b.interior.entities).find(e=>e.kind==='slab').holes = [hole]
+  assert.notEqual(shellKey(a), shellKey(b))
 })
 
 test('roads create one fused junction patch and do not duplicate the node', () => {

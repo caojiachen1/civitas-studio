@@ -49,7 +49,7 @@ export function StatusBar({ children }: { children: React.ReactNode }) {
       </div>
       <div className="status-right">
         {children}
-        <span className="metric mono" title={`${perf.fps} FPS · ${perf.drawCalls} calls · ${(perf.triangles/1000).toFixed(1)}k tris`}>{perf.objects} 个构件</span>
+        <span className="metric mono" title={`${perf.gpu ?? ''}\n${perf.fps} FPS · ${perf.drawCalls} calls · ${(perf.triangles/1000).toFixed(1)}k tris`}>{perf.objects} 个构件</span>
         <span className="metric">{planMode ? '正交平面' : projection === 'perspective' ? '三维透视' : '正交投影'}</span>
         <button type="button" className="status-help" data-automation-id="status-help" onClick={() => setHelpOpen(true)} title="帮助与快捷键 (?)">
           <CircleHelp size={13} />

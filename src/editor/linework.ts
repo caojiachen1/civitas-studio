@@ -149,20 +149,48 @@ void main() {
 
 // Reuse the FXAA neighbourhood to recover low-contrast detail without
 // amplifying high-contrast edges or introducing a second full-screen pass.
-const fxaaBody = FXAAShader.fragmentShader.replace(/void main\s*\(\)/, 'void fxaaMain()')
+// Keep the upstream edge search but take a single neighbourhood sample.
+// The resolve texture has no mip chain. Explicit LOD also avoids implicit
+// derivatives in FXAA's non-uniform search loops on D3D11.
+const fxaaBody = FXAAShader.fragmentShader.split('vec4 ApplyFXAA')[0]
+  .replace('texture( tex2D, uv )', 'textureLod( tex2D, uv, 0.0 )')
 const resolveShader = /* glsl */ `
 ${fxaaBody}
 void main() {
-  fxaaMain();
   LuminanceData l = SampleLuminanceNeighborhood(tDiffuse,resolution,vUv);
-  float gain = 0.24 * (1.0 - smoothstep(0.09,0.32,l.contrast));
+  vec2 uv = vUv;
+  if (!ShouldSkipPixel(l)) {
+    EdgeData e = DetermineEdge(resolution,l);
+    float blend = max(DeterminePixelBlendFactor(l),
+      DetermineEdgeBlendFactor(tDiffuse,resolution,l,e,vUv));
+    uv += (e.isHorizontal ? vec2(0,e.pixelStep) : vec2(e.pixelStep,0)) * blend;
+  }
+  vec4 color = Sample(tDiffuse,uv);
+  float gain = 0.42 * (1.0 - smoothstep(0.10,0.36,l.contrast));
   float detail = l.m - 0.25*(l.n+l.s+l.e+l.w);
-  gl_FragColor.rgb = clamp(gl_FragColor.rgb + clamp(gain*detail,-0.018,0.018),0.0,1.0);
+  float correction = clamp(gain*detail, max(-0.026,l.lowest-l.m), min(0.026,l.highest-l.m));
+  gl_FragColor = vec4(clamp(color.rgb + correction,0.0,1.0), color.a);
 }`
 
 export class Linework {
   private clay = new THREE.MeshStandardMaterial({ color: '#ddd9d1', roughness: 0.91, side:THREE.DoubleSide })
   private target?: THREE.WebGLRenderTarget
+  private sunlight?: THREE.WebGLRenderTarget
+  private exposure = { value: 1 }
+  private filmic = new FullScreenQuad(new THREE.ShaderMaterial({
+    uniforms: { image: { value: null }, toneMappingExposure: this.exposure },
+    toneMapped: false, depthTest: false, depthWrite: false,
+    vertexShader: FXAAShader.vertexShader,
+    fragmentShader: `
+      #include <tonemapping_pars_fragment>
+      uniform sampler2D image;
+      varying vec2 vUv;
+      void main() {
+        vec4 color = texture2D(image,vUv);
+        gl_FragColor = sRGBTransferOETF(vec4(ACESFilmicToneMapping(color.rgb),color.a));
+      }`,
+  }))
+  get samples() { return this.target?.samples ?? this.sunlight?.samples ?? 0 }
   private size = new THREE.Vector2()
   private strokes?: THREE.WebGLRenderTarget
   private fxaa = new FullScreenQuad(new THREE.ShaderMaterial({
@@ -189,23 +217,25 @@ export class Linework {
 
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
     style: VisualStyle | 'plan', weight: number, fine: boolean, fogScale = 1) {
-    if (style !== 'plan' && !usesDepthPass(style)) {
-      renderer.render(scene, camera)
-      return
-    }
+    const lit = style !== 'plan' && !usesDepthPass(style)
     const { x: w, y: h } = renderer.getDrawingBufferSize(this.size)
     if (!w || !h) return
     const count = Math.min(renderer.capabilities.maxSamples, 4)
     this.strokes ??= new THREE.WebGLRenderTarget(w, h, {depthBuffer:false})
     this.strokes.setSize(w, h)
-    if (this.target?.samples !== count) {
+    if (lit && !this.sunlight) {
+      this.sunlight = new THREE.WebGLRenderTarget(w, h, {
+        samples: count, type: renderer.extensions.has('EXT_color_buffer_float') ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      })
+    }
+    if (!lit && this.target?.samples !== count) {
       this.target?.dispose()
       this.target = new THREE.WebGLRenderTarget(w, h, {
         depthTexture: new THREE.DepthTexture(w, h), colorSpace: THREE.SRGBColorSpace,
         samples: count, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
       })
     }
-    const target = this.target
+    const target = (lit ? this.sunlight : this.target)!
     target.setSize(w, h)
     const u = this.uniforms
     u.colorMap.value = target.texture
@@ -233,7 +263,12 @@ export class Linework {
       renderer.render(scene, camera)
       renderer.info.autoReset = false
       renderer.setRenderTarget(this.strokes)
-      this.quad.render(renderer)
+      if (lit) {
+        this.exposure.value = renderer.toneMappingExposure
+        const filmic = this.filmic.material as THREE.ShaderMaterial
+        filmic.uniforms.image.value = target.texture
+        this.filmic.render(renderer)
+      } else this.quad.render(renderer)
       const fxaa = this.fxaa.material as THREE.ShaderMaterial
       fxaa.uniforms.tDiffuse.value = this.strokes.texture
       fxaa.uniforms.resolution.value.copy(u.pixel.value)
@@ -249,6 +284,9 @@ export class Linework {
   dispose() {
     this.clay.dispose()
     this.target?.dispose()
+    this.sunlight?.dispose()
+    this.filmic.material.dispose()
+    this.filmic.dispose()
     this.strokes?.dispose()
     this.fxaa.material.dispose()
     this.fxaa.dispose()

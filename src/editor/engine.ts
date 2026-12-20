@@ -247,6 +247,7 @@ export interface SceneCaptureResult {
 export class EditorScene {
   private container: HTMLElement
   private renderer: THREE.WebGLRenderer
+  private readonly gpu: string
   private scene = new THREE.Scene()
   private section = new SectionCaps()
   private sectionView?: ViewState
@@ -375,6 +376,9 @@ export class EditorScene {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     })
+    const gl = this.renderer.getContext()
+    const debug = gl.getExtension('WEBGL_debug_renderer_info')
+    this.gpu = gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.04
@@ -806,7 +810,6 @@ export class EditorScene {
     } else if (entity.kind === 'building') {
       shell = this.buildings.acquire(entity)
       group = shell.group
-      this.world.add(shell.proxy)
       ownGeometry = false
       group.position.set(entity.x, elevation, entity.z)
       group.rotation.y = entity.rot
@@ -1005,10 +1008,13 @@ export class EditorScene {
     )
   }
 
-  getRenderDiagnostics(): { views: number; visibleViews: number; lodHidden: number } {
+  getRenderDiagnostics() {
     let visibleViews = 0
     for (const view of this.viewMap.values()) if (view.group.visible) visibleViews++
-    return { views: this.viewMap.size, visibleViews, lodHidden: this.lodHidden.size }
+    const { calls, triangles } = this.renderer.info.render
+    return { views: this.viewMap.size, visibleViews, lodHidden: this.lodHidden.size,
+      gpu: this.gpu, drawCalls: calls, triangles, fps: useRuntime.getState().perf.fps,
+      pixelRatio: this.renderer.getPixelRatio(), msaaSamples: this.linework.samples }
   }
 
   private updateObjectLod() {
@@ -1632,19 +1638,26 @@ export class EditorScene {
   private readonly linework = new Linework()
 
   private readonly proxies: ShellView[] = []
+  private readonly batches = new Set<ShellView['batch']>()
+  private readonly frustum = new THREE.Frustum()
+  private readonly viewProjection = new THREE.Matrix4()
   private showDistantBuildings() {
+    const camera = this.rig.activeCamera
+    this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     const scale = this.canvas.clientHeight * 0.5 / Math.tan(this.camera.fov * Math.PI / 360)
-    for (const {entity,group,shell} of this.viewMap.values()) {
+    for (const {entity,group,shell,bounds} of this.viewMap.values()) {
       if (!shell || !group.visible || entity.kind !== 'building' || this.state.selectedId === entity.id) continue
       const distance = this.rig.parallel ? this.rig.distance : this.camera.position.distanceTo(group.position)
       const extent = Math.max(entity.width,entity.depth,entity.floors*entity.floorHeight)
-      if (extent * scale > distance * 135 || !shell.proxy.geometry.attributes.position.count) continue
+      if (extent * scale > distance * 160) continue
+      if (!bounds || this.frustum.intersectsBox(bounds) || this.renderer.shadowMap.needsUpdate) {
+        if (!shell.batch.append(group)) continue
+        this.batches.add(shell.batch)
+      }
       group.visible = false
-      shell.proxy.visible = true
-      shell.proxy.position.copy(group.position)
-      shell.proxy.quaternion.copy(group.quaternion)
       this.proxies.push(shell)
     }
+    for (const batch of this.batches) batch.upload()
   }
 
   private renderViewport(visualStyle = this.state.settings.visualStyle, capture = false) {
@@ -1666,10 +1679,9 @@ export class EditorScene {
         performance.now() - this.lastMotion < 420) this.showDistantBuildings()
       this.linework.render(this.renderer, this.scene, camera, this.rig.planLock ? 'plan' : visualStyle, weight, fine, scale)
     } finally {
-      for (const {group,proxy} of this.proxies) {
-        group.visible = true
-        proxy.visible = false
-      }
+      for (const {group} of this.proxies) group.visible = true
+      for (const batch of this.batches) batch.hide()
+      this.batches.clear()
       if (fog instanceof THREE.Fog && originalFog) [fog.near,fog.far] = originalFog
       this.proxies.length = 0
       this.renderer.clippingPlanes = previousPlanes
@@ -1724,7 +1736,8 @@ export class EditorScene {
       this.env.update(this.rig.target)
       this.shadowDirty = true
     }
-    if (!refine) {
+    // Project loading and background-tab pauses are not navigation samples.
+    if (!refine && rawDt < 0.25) {
       this.fpsFrames++
       this.fpsElapsed += rawDt
     }
@@ -1733,6 +1746,7 @@ export class EditorScene {
       const fps = this.fpsElapsed > 0 ? Math.round(this.fpsFrames / this.fpsElapsed) : useRuntime.getState().perf.fps
       if (!refine) this.updateAutoQuality(fps, now)
       useRuntime.getState().setPerf({
+        gpu: this.gpu,
         fps,
         drawCalls: info.calls,
         triangles: info.triangles,
