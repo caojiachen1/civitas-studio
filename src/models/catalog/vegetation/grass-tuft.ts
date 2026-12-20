@@ -5,23 +5,25 @@ const PALE = '#a8bd80'
 const DRY = '#94835b'
 const DRY_DARK = '#7d6c49'
 
-// Fifteen tapered blades fan out from the crown. Blade length, lean and radius
+// Tapered blades fan out from the crown. Blade length, lean and radius
 // are derived from the index so the tuft is irregular but fully deterministic.
-const blades = Array.from({ length: 15 }, (_, i) => {
+const blades = Array.from({ length: 39 }, (_, i) => {
   const a = i * 2.39996 + 0.4
   const lean = 0.12 + (i % 4) * 0.1
   const h = 0.19 + ((i * 5) % 7) * 0.023
   const rad = 0.018 + (i % 5) * 0.035
-  const w = 0.021 + ((i * 3) % 4) * 0.006
+  const w = 0.006 + ((i * 3) % 4) * 0.003
   const points: [number, number][] = [
     [-w, 0],
     [w, 0],
-    [w * 0.66, h * 0.8],
-    [0, h],
-    [-w * 0.66, h * 0.8],
+    [w*0.85 + 0.009, h*0.45],
+    [w * 0.53 + 0.03, h * 0.8],
+    [0.06, h],
+    [-w * 0.53 + 0.03, h * 0.8],
+    [-w*0.85 + 0.009,h*0.45],
   ]
   const rot: [number, number, number] = [lean * Math.sin(a), -(a + Math.PI / 2), -lean * Math.cos(a)]
-  return prism(points, 0.012, Math.cos(a) * rad, 0.004, Math.sin(a) * rad, TONES[i % TONES.length], {
+  return prism(points, 0.0012, Math.cos(a) * rad, 0.004, Math.sin(a) * rad, TONES[i % TONES.length], {
     mat: 'foliage',
     rot,
   })

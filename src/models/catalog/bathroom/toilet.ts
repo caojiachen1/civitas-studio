@@ -1,4 +1,4 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { C, box, cyl, defineModel, lathe, rbox, torus } from '../../kit'
 
 export default defineModel({
   id: 'toilet',
@@ -10,35 +10,26 @@ export default defineModel({
   placement: 'indoor',
   wallAlign: true,
   parts: [
-    // floor flange and shadow gap
-    rbox(0.2, 0.022, 0.26, 0.03, 0, 0.011, -0.01, C.white, { mat: 'ceramic' }),
-    rbox(0.17, 0.06, 0.22, 0.04, 0, 0.05, 0, C.white, { mat: 'ceramic' }),
-    // pedestal foot with front seam
-    cyl(0.088, 0.11, 0.2, 0, 0.18, 0.07, C.white, { mat: 'ceramic' }, 24),
-    box(0.003, 0.16, 0.003, 0, 0.17, 0.176, '#dcd8ce'),
-    // bowl stack
-    rbox(0.29, 0.13, 0.39, 0.09, 0, 0.315, 0.06, C.white, { mat: 'ceramic' }),
-    rbox(0.365, 0.17, 0.45, 0.16, 0, 0.4, 0.055, C.white, { mat: 'ceramic' }),
-    rbox(0.39, 0.03, 0.475, 0.16, 0, 0.487, 0.055, C.white, { mat: 'gloss' }),
-    // seat seam shadow
-    rbox(0.362, 0.014, 0.448, 0.15, 0, 0.508, 0.055, C.cream, { mat: 'matte' }),
-    // seat and lid
-    rbox(0.356, 0.024, 0.442, 0.15, 0, 0.525, 0.055, C.white, { mat: 'gloss' }),
-    rbox(0.344, 0.034, 0.43, 0.145, 0, 0.554, 0.06, C.white, { mat: 'gloss' }),
-    box(0.33, 0.004, 0.004, 0, 0.518, 0.278, C.cream),
-    rbox(0.33, 0.008, 0.415, 0.13, 0, 0.576, 0.06, C.white, { mat: 'gloss' }),
-    box(0.3, 0.004, 0.004, 0, 0.573, 0.277, C.cream),
-    rbox(0.075, 0.012, 0.022, 0.005, 0, 0.539, 0.282, C.cream, { mat: 'ceramic' }),
-    // rubber seat bumpers
-    rbox(0.022, 0.012, 0.022, 0.005, -0.1, 0.507, 0.21, C.cream, { mat: 'matte' }),
-    rbox(0.022, 0.012, 0.022, 0.005, 0.1, 0.507, 0.21, C.cream, { mat: 'matte' }),
-    // soft-close hinges with caps
-    rbox(0.032, 0.022, 0.05, 0.008, 0.085, 0.519, -0.158, C.brass, { mat: 'metal' }),
-    rbox(0.032, 0.022, 0.05, 0.008, -0.085, 0.519, -0.158, C.brass, { mat: 'metal' }),
-    cyl(0.007, 0.007, 0.05, 0.085, 0.515, -0.158, C.ink, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 10),
-    cyl(0.007, 0.007, 0.05, -0.085, 0.515, -0.158, C.ink, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 10),
-    cyl(0.012, 0.012, 0.008, 0.085, 0.527, -0.13, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 14),
-    cyl(0.012, 0.012, 0.008, -0.085, 0.527, -0.13, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 14),
+    // A continuous vitreous china shell sweeps from the waste trap up to the lip.
+    lathe([[0,0],[0.105,0],[0.111,0.008],[0.111,0.026],[0.098,0.09],[0.096,0.16],
+      [0.11,0.205],[0.145,0.241],[0.17,0.285],[0.186,0.334],[0.192,0.384],
+      [0.191,0.391],[0.187,0.396],[0.15,0.396],[0.146,0.392],[0.142,0.336],
+      [0.117,0.292],[0.069,0.247],[0.053,0.224],[0.049,0.179],[0,0.179]],
+      0,0,0.096,C.white,{mat:'ceramic'},1.34),
+    rbox(0.231,0.369,0.292,0.052,0,0.1845,-0.151,C.white,{mat:'ceramic'}),
+    rbox(0.32,0.07,0.171,0.029,0,0.361,-0.155,C.white,{mat:'ceramic'}),
+    lathe([[0.134,0.402],[0.177,0.402],[0.185,0.408],[0.185,0.419],[0.18,0.425],
+      [0.154,0.425],[0.131,0.418],[0.127,0.411],[0.134,0.402]],
+      0,0,0.096,C.white,{mat:'gloss'},1.34),
+    lathe([[0,0.429],[0.178,0.429],[0.186,0.433],[0.186,0.442],[0.18,0.447],
+      [0.14,0.45],[0.06,0.452],[0,0.452]], 0,0,0.096,C.white,{mat:'gloss'},1.34),
+    ...[-1,1].flatMap(side => [
+      ...[-0.05,0.225].map(z => cyl(0.011,0.011,0.006,side*0.125,0.399,z,C.cream)),
+      cyl(0.021,0.021,0.011,side*0.08,0.401,-0.136,C.steel,{mat:'metal'}),
+      cyl(0.009,0.009,0.028,side*0.08,0.416,-0.136,C.steel,{mat:'metal'}),
+      cyl(0.013,0.013,0.094,side*0.08,0.43,-0.136,C.brass,{mat:'metal',rot:[0,0,Math.PI/2]}),
+      rbox(0.054,0.016,0.051,0.007,side*0.08,0.436,-0.111,C.white,{mat:'gloss'}),
+    ]),
     // tank body and joint
     rbox(0.3, 0.05, 0.1, 0.02, 0, 0.365, -0.205, C.white, { mat: 'ceramic' }),
     rbox(0.37, 0.38, 0.15, 0.03, 0, 0.55, -0.27, C.white, { mat: 'ceramic' }),
@@ -61,17 +52,6 @@ export default defineModel({
     cyl(0.026, 0.026, 0.008, 0.15, 0.19, -0.353, C.steel, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
     cyl(0.006, 0.006, 0.17, 0.14, 0.275, -0.33, C.steel, { mat: 'metal', rot: [0.25, 0, 0.12] }, 10),
     cyl(0.012, 0.012, 0.02, 0.144, 0.362, -0.335, C.brass, { mat: 'metal' }, 12),
-    // floor bolt escutcheons and hex nuts
-    cyl(0.022, 0.024, 0.006, 0.075, 0.003, 0.09, C.steel, { mat: 'metal' }, 16),
-    cyl(0.022, 0.024, 0.006, -0.075, 0.003, 0.09, C.steel, { mat: 'metal' }, 16),
-    cyl(0.008, 0.008, 0.01, 0.075, 0.026, 0.09, C.steel, { mat: 'metal' }, 6),
-    cyl(0.008, 0.008, 0.01, -0.075, 0.026, 0.09, C.steel, { mat: 'metal' }, 6),
-    sphere(0.012, 0.075, 0.012, 0.09, C.steel, { mat: 'metal' }, 10),
-    sphere(0.012, -0.075, 0.012, 0.09, C.steel, { mat: 'metal' }, 10),
-    // silicone bead sealing the flange to the floor
-    box(0.2, 0.006, 0.012, 0, 0.003, 0.118, '#d3cdc1', { mat: 'matte' }),
-    box(0.01, 0.006, 0.25, 0.101, 0.003, -0.005, '#d3cdc1', { mat: 'matte' }),
-    box(0.01, 0.006, 0.25, -0.101, 0.003, -0.005, '#d3cdc1', { mat: 'matte' }),
     // chrome floor escutcheon at the supply stop
     cyl(0.022, 0.024, 0.008, 0.15, 0.004, -0.34, C.steel, { mat: 'metal' }, 16),
   ],

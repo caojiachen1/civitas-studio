@@ -1,4 +1,4 @@
-import { C, box, cyl, defineModel, rbox, torus } from '../../kit'
+import { C, box, cyl, defineModel, rbox, lathe } from '../../kit'
 
 export default defineModel({
   id: 'coffee-table',
@@ -39,8 +39,7 @@ export default defineModel({
     // styled top: book stack and shallow ceramic bowl
     rbox(0.26, 0.018, 0.19, 0.006, -0.33, 0.394, 0.02, C.navy, { mat: 'matte' }),
     rbox(0.24, 0.016, 0.18, 0.006, -0.33, 0.411, 0.015, C.terracotta, { mat: 'matte', rot: [0, 0.12, 0] }),
-    cyl(0.085, 0.05, 0.03, 0.33, 0.40, -0.06, C.cream, { mat: 'ceramic' }, 24),
-    torus(0.082, 0.006, 0.33, 0.413, -0.06, C.cream, { mat: 'ceramic', rot: [Math.PI / 2, 0, 0] }, 24),
+    lathe([[0,0],[0.046,0],[0.05,0.004],[0.076,0.017],[0.09,0.034],[0.087,0.035],[0.071,0.02],[0.05,0.01],[0,0.008]],0.33,0.385,-0.06,C.cream),
 
     // shelf contents: magazines, vase, small brass candle
     rbox(0.24, 0.01, 0.17, 0.003, -0.30, 0.156, -0.02, C.blush, { mat: 'matte', rot: [0, 0.06, 0] }),

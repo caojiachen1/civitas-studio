@@ -12,6 +12,12 @@ export default defineModel({
   height: 2.15,
   placement: 'indoor',
   parts: [
+    // Anti-slip tray around a recessed stainless channel, with 3 mm joints.
+    box(1.24,0.005,0.355,0,0.0025,-0.2975,C.cream,{mat:'stone'}),
+    box(1.24,0.005,0.381,0,0.0025,0.1505,C.cream,{mat:'stone'}),
+    box(0.594,0.005,0.074,-0.323,0.0025,-0.08,C.cream,{mat:'stone'}),
+    box(0.076,0.005,0.074,0.582,0.0025,-0.08,C.cream,{mat:'stone'}),
+    ...Array.from({length:14},(_,i)=>box(0.005,0.001,0.056,0.021+i*0.037,0.0085,-0.08,C.steel,{mat:'metal'})),
     // low stone threshold with chamfered top
     rbox(1.2, 0.055, 0.075, 0.012, 0, 0.0275, 0.38, C.stone, { mat: 'stone' }),
     box(1.2, 0.006, 0.075, 0, 0.058, 0.38, C.concrete, { mat: 'stone' }),

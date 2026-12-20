@@ -1,6 +1,10 @@
+import { objectSize } from '../editor/objectSize'
+import { isVisualStyle, VISUAL_STYLES } from '../editor/types'
+import { invoke } from '@tauri-apps/api/core'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { STLExporter } from 'three/addons/exporters/STLExporter.js'
+import { roofEdit } from '../editor/builders/roofs'
 import { createBlankDocument, useEditor, uid } from '../editor/store'
 import { BUILDING_TEMPLATES } from '../editor/buildings'
 import { createSampleDocument, SAMPLE_VIEW } from '../editor/sample'
@@ -25,16 +29,16 @@ import type { AiAction, AiActionPlan, AiExecutionResult, AiRoomType } from '../a
 import { ROOM_TYPE_LABELS } from '../ai/types'
 import { completeLevelRooms, roomCompletionSummary } from '../editor/plan'
 import { cutFloorOpening } from '../editor/slabHoles'
-import { slabHoleFits } from '../editor/builders/slabs'
+import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
 import {
   checkObjectPlacement,
+  moveWorktopItems,
   checkOpeningPlacement,
   checkPathPlacement,
-  checkWallPlacement,
 } from '../editor/validation'
 import { captureViewNames, captureViews } from '../editor/capture'
 import { createOpeningEntity, createSlabEntity, createWallEntity } from '../editor/entityOps'
-import { DOOR_STYLES, SLAB_STYLES, WINDOW_STYLES } from '../editor/types'
+import { DOOR_STYLES, GRID_STEPS_MM, SLAB_STYLES, WINDOW_STYLES } from '../editor/types'
 import type {
   BuildingTemplateId,
   EditorSettings,
@@ -173,7 +177,10 @@ function entitySummary(entity: Entity) {
     base.z = entity.z
     base.rot = entity.rot
     base.scale = entity.scale
+    base.scaleX = entity.scaleX ?? 1
     base.scaleY = entity.scaleY ?? 1
+    base.scaleZ = entity.scaleZ ?? 1
+    base.offsetY = entity.offsetY ?? 0
   } else if (entity.kind === 'slab' || entity.kind === 'roof') {
     base.x = entity.x
     base.z = entity.z
@@ -215,42 +222,6 @@ function entitySummary(entity: Entity) {
   return base
 }
 
-function screenshot(maxSize = 1280): {
-  mime: string
-  width: number
-  height: number
-  images: { label: string; mime: string; width: number; height: number; data: string }[]
-} {
-  const source = document.querySelector('canvas.scene-canvas') as HTMLCanvasElement | null
-  if (!source) throw new Error('场景画布尚未就绪。')
-  const ratio = Math.min(1, maxSize / Math.max(source.width, source.height))
-  const width = Math.max(1, Math.round(source.width * ratio))
-  const height = Math.max(1, Math.round(source.height * ratio))
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('无法创建截图画布。')
-  ctx.fillStyle = '#202020'
-  ctx.fillRect(0, 0, width, height)
-  ctx.drawImage(source, 0, 0, width, height)
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.86)
-  return {
-    mime: 'image/jpeg',
-    width,
-    height,
-    images: [
-      {
-        label: 'current',
-        mime: 'image/jpeg',
-        width,
-        height,
-        data: dataUrl.split(',')[1] ?? '',
-      },
-    ],
-  }
-}
-
 function base64OfBytes(bytes: Uint8Array) {
   let binary = ''
   const chunk = 0x8000
@@ -262,7 +233,6 @@ function base64OfBytes(bytes: Uint8Array) {
 
 async function saveBytes(path: string, bytes: Uint8Array) {
   if (!isTauriHost()) throw new Error('文件写入仅支持桌面版。')
-  const { invoke } = await import('@tauri-apps/api/core')
   await invoke('save_file', { path, base64Data: base64OfBytes(bytes) })
 }
 
@@ -293,7 +263,6 @@ async function exportBytes(format: ExportFormat): Promise<{ bytes: Uint8Array; e
 
 async function readFileBytes(path: string): Promise<ArrayBuffer> {
   if (!isTauriHost()) throw new Error('按路径读取文件仅支持桌面版。')
-  const { invoke } = await import('@tauri-apps/api/core')
   const base64 = await invoke<string>('read_file_base64', { path })
   const binary = atob(base64)
   const bytes = new Uint8Array(binary.length)
@@ -390,7 +359,7 @@ function objectFootprints(): Map<string, [number, number]> {
   return footprints
 }
 
-function placeObject(modelId: string, x: number, z: number, rot: number, scale: number, scaleY = 1) {
+function placeObject(modelId: string, x: number, z: number, rot: number, scale: number, scaleY = 1, offsetY = 0) {
   const state = useEditor.getState()
   const model = objectModel(modelId)
   if (!model) return { error: `未知 modelId：${modelId}` }
@@ -403,6 +372,7 @@ function placeObject(modelId: string, x: number, z: number, rot: number, scale: 
     state.doc.activeLevelId,
     Object.values(state.doc.entities),
     objectFootprints(),
+    undefined, {scaleY, offsetY},
   )
   if (!check.valid) return { error: `无法放置：${check.reason}` }
   const entity: ObjectEntity = {
@@ -414,6 +384,7 @@ function placeObject(modelId: string, x: number, z: number, rot: number, scale: 
     z,
     rot,
     scale,
+    offsetY: offsetY || undefined,
     scaleY: scaleY === 1 ? undefined : scaleY,
   }
   state.beginHistory('放置模型')
@@ -459,8 +430,6 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
       color: typeof args.color === 'string' ? resolveColor(args.color) ?? entity.color : entity.color,
       levelId: levelId ?? entity.levelId,
     }
-    const check = checkWallPlacement(next.a, next.b, next.thickness, next.levelId, entities, entity.id)
-    if (!check.valid) return { error: check.reason }
     Object.assign(patch, {
       a: next.a,
       b: next.b,
@@ -523,11 +492,15 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
     const z = args.z !== undefined ? num(args.z, entity.z, -280, 280) : entity.z
     const rot = rotation ?? entity.rot
     const scale = args.scale !== undefined ? num(args.scale, entity.scale, 0.2, 8) : entity.scale
+    const scaleX = args.scaleX !== undefined ? num(args.scaleX, entity.scaleX ?? 1, 0.001, 100) : (entity.scaleX ?? 1)
+    const scaleZ = args.scaleZ !== undefined ? num(args.scaleZ, entity.scaleZ ?? 1, 0.001, 100) : (entity.scaleZ ?? 1)
+    const offsetY = args.offsetY !== undefined ? num(args.offsetY, entity.offsetY ?? 0, -500, 500) : (entity.offsetY ?? 0)
     const scaleY =
       args.scaleY !== undefined ? num(args.scaleY, entity.scaleY ?? 1, 0.2, 6) : (entity.scaleY ?? 1)
     const nextLevelId = levelId ?? entity.levelId
     const model = objectModel(entity.modelId)
     if (model) {
+      const moved = moveWorktopItems(entity, { ...entity, x, z, rot, scale, scaleX, scaleY, scaleZ, offsetY, levelId: nextLevelId }, entities)
       const check = checkObjectPlacement(
         model,
         x,
@@ -535,13 +508,14 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
         rot,
         scale,
         nextLevelId,
-        entities,
+        moved.size ? entities.map(e => moved.get(e.id) ?? e) : entities,
         objectFootprints(),
-        entity.id,
+        entity.id, {scaleX, scaleY, scaleZ, offsetY},
       )
       if (!check.valid) return { error: check.reason }
     }
-    Object.assign(patch, { x, z, rot, scale, scaleY: scaleY === 1 ? undefined : scaleY, levelId: nextLevelId })
+    Object.assign(patch, { x, z, rot, scale, offsetY: offsetY || undefined,
+      scaleX: scaleX === 1 ? undefined : scaleX, scaleZ: scaleZ === 1 ? undefined : scaleZ, scaleY: scaleY === 1 ? undefined : scaleY, levelId: nextLevelId })
     return { patch }
   }
 
@@ -565,15 +539,12 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
     const rot = rotation ?? entity.rot
     const thickness =
       args.thickness !== undefined ? num(args.thickness, entity.thickness, 0.04, 1) : entity.thickness
-    const holes = args.holes === undefined ? entity.holes : parseHoles(args.holes)
+    const holes = args.holes === undefined ? moveSlabHoles(entity, { x, z, rot }) : parseHoles(args.holes)
     if (args.holes !== undefined && !holes) return { error: 'holes 必须是 1..12 个有效矩形洞口。' }
     if (holes?.length) {
       const candidate: SlabEntity = { ...entity, x, z, w, d, rot, thickness, holes }
-      for (const hole of holes) {
-        if (!slabHoleFits(candidate, hole)) {
-          return { error: '洞口超出楼板范围，或楼板尺寸不足以包含该洞口。' }
-        }
-      }
+      const error = checkSlabHoles(candidate)
+      if (error) return { error }
     }
     Object.assign(patch, {
       x,
@@ -594,19 +565,19 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
     const finishes = ['terracotta', 'slate', 'charcoal', 'copper', 'shingle']
     if (args.style !== undefined && !styles.includes(str(args.style))) return { error: '未知屋顶形式。' }
     if (args.finish !== undefined && !finishes.includes(str(args.finish))) return { error: '未知屋面材质。' }
-    Object.assign(patch, {
+    Object.assign(patch, roofEdit(entity, {
       x: args.x !== undefined ? num(args.x, entity.x, -280, 280) : entity.x,
       z: args.z !== undefined ? num(args.z, entity.z, -280, 280) : entity.z,
-      w: args.width !== undefined ? num(args.width, entity.w, 0.5, 200) : args.w !== undefined ? num(args.w, entity.w, 0.5, 200) : entity.w,
-      d: args.depth !== undefined ? num(args.depth, entity.d, 0.5, 200) : args.d !== undefined ? num(args.d, entity.d, 0.5, 200) : entity.d,
+      w: args.width !== undefined ? num(args.width, entity.w, 0.5, 200) : args.w !== undefined ? num(args.w, entity.w, 0.5, 200) : undefined,
+      d: args.depth !== undefined ? num(args.depth, entity.d, 0.5, 200) : args.d !== undefined ? num(args.d, entity.d, 0.5, 200) : undefined,
       rot: rotation ?? entity.rot,
       style: (str(args.style) || entity.style) as RoofEntity['style'],
       finish: (str(args.finish) || entity.finish) as RoofFinish,
       pitch: args.pitch !== undefined ? num(args.pitch, entity.pitch, 0, 70) : entity.pitch,
-      eaveY: args.eaveY !== undefined ? num(args.eaveY, entity.eaveY, -10, 120) : entity.eaveY,
+      eaveY: args.eaveY !== undefined ? num(args.eaveY, entity.eaveY, -10, 120) : undefined,
       overhang: args.overhang !== undefined ? num(args.overhang, entity.overhang, 0, 2) : entity.overhang,
       levelId: levelId ?? entity.levelId,
-    })
+    }, state.doc.levels))
     return { patch }
   }
 
@@ -662,8 +633,13 @@ function updateEntityFromArgs(args: Args) {
   if (!entity) return { error: `未找到构件：${id || '(空)'}` }
   const built = buildEntityPatch(entity, args)
   if (built.error || !built.patch) return { error: built.error ?? '没有可修改的字段。' }
-  state.beginHistory('修改构件')
-  state.updateEntity(id, built.patch, false)
+  if (entity.kind === 'wall') {
+    const error = state.editWall({ ...entity, ...built.patch }, true)
+    if (error) return { error }
+  } else {
+    state.beginHistory('修改构件')
+    state.updateEntity(id, built.patch, false)
+  }
   state.select(id)
   return { id, patch: built.patch }
 }
@@ -757,6 +733,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
         distance: { type: 'number' },
         azimuth: { type: 'number' },
         polar: { type: 'number' },
+        parallel: { type: 'boolean', description: 'Use parallel projection in the 3D viewport.' },
         top: { type: 'boolean', description: 'Switch to the near top-down plan view.' },
         focusId: { type: 'string', description: 'Frame this entity id with the camera.' },
       },
@@ -788,6 +765,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       properties: {
         maxSize: { type: 'number', description: 'Longest edge in pixels, default 1280.' },
         clean: { type: 'boolean', description: 'Hide selection boxes, gizmos and ghost previews (default false).' },
+        format: { type: 'string', enum: ['jpeg','png'], description: 'JPEG by default. PNG preserves fine drawing lines.' },
         view: {
           type: 'object',
           properties: {
@@ -795,6 +773,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
             distance: { type: 'number' },
             azimuth: { type: 'number' },
             polar: { type: 'number' },
+            parallel: { type: 'boolean' },
           },
         },
         eye: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
@@ -988,6 +967,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
         z: { type: 'number' },
         rot: { type: 'number', description: 'Rotation in radians.' },
         scale: { type: 'number', minimum: 0.2, maximum: 8 },
+        offsetY: { type: 'number', minimum: -500, maximum: 500, description: 'Height above the level in metres.' },
         scaleY: { type: 'number', minimum: 0.2, maximum: 6, description: 'Vertical-only scale (stairs/elevators can be stretched to floor height).' },
       },
     },
@@ -1169,7 +1149,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'update_entity',
     title: '编辑任意构件',
     description:
-      'Edit any entity by id with kind-aware validation — the API equivalent of the Inspector. Walls take a/b/height/thickness/color; openings take style/offset/width/height/sill/openAngle/hinge; objects take x/z/rot/scale/scaleY; slabs take x/z/width/depth/rot/thickness/style/holes; roofs take dimensions/rot/style/finish/pitch/eaveY/overhang; paths take points/width/style/sidewalk/lanes/bridgeHeight/railings/closed; buildings take x/z/rot/name. All entities accept levelId.',
+      'Edit any entity by id with kind-aware validation. Walls take a/b/height/thickness/color and move adjacent endpoints when joinWallEnds is enabled. Openings take style/offset/width/height/sill/openAngle/hinge; objects take x/z/offsetY/rot/scale/scaleX/scaleY/scaleZ; slabs take x/z/width/depth/rot/thickness/style/holes; roofs take dimensions/rot/style/finish/pitch/eaveY/overhang; paths take points/width/style/sidewalk/lanes/bridgeHeight/railings/closed; buildings take x/z/rot/name. All entities accept levelId.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -1183,7 +1163,10 @@ export const MCP_TOOLS: McpToolSpec[] = [
         rot: { type: 'number', description: 'Rotation in radians.' },
         rotDeg: { type: 'number', description: 'Rotation in degrees (overrides rot).' },
         scale: { type: 'number' },
+        offsetY: { type: 'number', minimum: -500, maximum: 500, description: 'Height above the level in metres.' },
+        scaleX: { type: 'number', minimum: 0.001, maximum: 100 },
         scaleY: { type: 'number', minimum: 0.2, maximum: 6, description: 'Vertical-only scale for objects.' },
+        scaleZ: { type: 'number', minimum: 0.001, maximum: 100 },
         width: { type: 'number' },
         height: { type: 'number' },
         depth: { type: 'number' },
@@ -1399,11 +1382,11 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'set_visual_style',
     title: '设置画面风格',
-    description: 'Switch the scene visual style: mono, daylight, sunset or blueprint.',
+    description: 'Switch the viewport display preset. See the style enum for all available modes.',
     inputSchema: {
       type: 'object',
       required: ['style'],
-      properties: { style: { type: 'string', enum: ['mono', 'daylight', 'sunset', 'blueprint'] } },
+      properties: { style: { type: 'string', enum: Object.keys(VISUAL_STYLES) } },
     },
   },
   {
@@ -1429,14 +1412,20 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       properties: {
         gridSnap: { type: 'boolean' },
+        gridStepMm: { type: 'integer', enum: GRID_STEPS_MM },
+        lengthUnit: { type: 'string', enum: ['mm', 'm'] },
+        showDimensions: { type: 'boolean' },
+        joinWallEnds: { type: 'boolean' },
         angleSnap: { type: 'boolean' },
         showGrid: { type: 'boolean' },
         showRoofs: { type: 'boolean' },
         isolateLevel: { type: 'boolean' },
         planMode: { type: 'boolean', description: 'Lock the top-down plan workspace on/off.' },
+        planSite: { type: 'boolean', description: 'Show site paths, decking and outdoor components in plan.' },
         shadows: { type: 'boolean' },
         quality: { type: 'string', enum: ['auto', 'high', 'balanced', 'low'] },
-        visualStyle: { type: 'string', enum: ['mono', 'daylight', 'sunset', 'blueprint'] },
+        lineWeight: { type: 'number', enum: [0.7, 1, 1.65] },
+        visualStyle: { type: 'string', enum: Object.keys(VISUAL_STYLES) },
       },
     },
   },
@@ -1665,15 +1654,16 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           const dx = eye[0] - target[0]
           const dy = eye[1] - target[1]
           const dz = eye[2] - target[2]
-          distance = Math.min(220, Math.max(1.6, Math.hypot(dx, dy, dz)))
-          polar = Math.min(1.47, Math.max(0.16, Math.acos(Math.max(-1, Math.min(1, dy / distance)))))
+          distance = Math.min(480, Math.max(0.12, Math.hypot(dx, dy, dz)))
+          polar = Math.min(Math.PI - 0.02, Math.max(0.02, Math.acos(Math.max(-1, Math.min(1, dy / (Math.hypot(dx, dy, dz) || 1))))))
           azimuth = Math.atan2(dx, dz)
         }
         const view = {
           target,
-          distance: eye ? distance : num(args.distance, current.distance, 1.6, 220),
+          distance: eye ? distance : num(args.distance, current.distance, 0.12, 480),
           azimuth: eye ? azimuth : num(args.azimuth, current.azimuth, -Math.PI * 20, Math.PI * 20),
-          polar: eye ? polar : num(args.polar, current.polar, 0.16, 1.47),
+          polar: eye ? polar : num(args.polar, current.polar, 0.02, Math.PI - 0.02),
+          parallel: eye ? false : bool(args.parallel, current.parallel ?? false),
         }
         engine.setView(view)
         return toolResult({ view })
@@ -1702,37 +1692,37 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const customView = view
           ? {
               target: asVec3(view.target) ?? engine?.getView().target ?? [0, 0.5, 0],
-              distance: num(view.distance, engine?.getView().distance ?? 30, 1.6, 220),
+              distance: num(view.distance, engine?.getView().distance ?? 30, 0.12, 480),
               azimuth: num(view.azimuth, engine?.getView().azimuth ?? 0.4, -Math.PI * 20, Math.PI * 20),
-              polar: num(view.polar, engine?.getView().polar ?? 1, 0.16, 1.47),
+              polar: num(view.polar, engine?.getView().polar ?? 1, 0.02, Math.PI - 0.02),
+              parallel: bool(view.parallel),
             }
           : null
-        if (engine && (customView || eye || bool(args.clean) || args.fov !== undefined)) {
-          const shot = engine.capture({
-            ...(customView ? { view: customView } : {}),
-            ...(eye ? { eye, target: target ?? customView?.target ?? engine.getView().target } : {}),
-            fov: args.fov === undefined ? undefined : num(args.fov, 48, 24, 90),
-            maxSize,
-            clean: bool(args.clean, false),
-          })
-          return toolResult({
-            mime: shot.mime,
-            width: shot.width,
-            height: shot.height,
-            images: [
-              {
-                label: 'custom',
-                mime: shot.mime,
-                width: shot.width,
-                height: shot.height,
-                eye: eye ?? engine.getCameraPosition(),
-                target: target ?? customView?.target ?? engine.getView().target,
-                data: shot.base64,
-              },
-            ],
-          })
-        }
-        return toolResult(screenshot(maxSize))
+        if (!engine) return errorResult('场景尚未就绪。')
+        const shot = engine.capture({
+          ...(customView ? { view: customView } : {}),
+          ...(eye ? { eye, target: target ?? customView?.target ?? engine.getView().target } : {}),
+          fov: args.fov === undefined ? undefined : num(args.fov, 48, 24, 90),
+          maxSize,
+          format: args.format === 'png' ? 'png' : 'jpeg',
+          clean: bool(args.clean, false),
+        })
+        return toolResult({
+          mime: shot.mime,
+          width: shot.width,
+          height: shot.height,
+          images: [
+            {
+              label: customView || eye ? 'custom' : 'current',
+              mime: shot.mime,
+              width: shot.width,
+              height: shot.height,
+              eye: shot.eye,
+              target: shot.target,
+              data: shot.base64,
+            },
+          ],
+        })
       }
       case 'capture_views': {
         const shots = await captureViews({
@@ -1742,7 +1732,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           z: args.z === undefined ? undefined : num(args.z, 0, -280, 280),
           views: Array.isArray(args.views) ? args.views.filter((item): item is string => typeof item === 'string') : undefined,
           ring: args.ring === undefined ? 0 : Math.round(num(args.ring, 0, 0, 16)),
-          distance: args.distance === undefined ? undefined : num(args.distance, 30, 1.6, 220),
+          distance: args.distance === undefined ? undefined : num(args.distance, 30, 0.12, 480),
           elevation: args.elevation === undefined ? undefined : num(args.elevation, 30, 4, 86),
           maxSize: Math.round(num(args.maxSize, 1024, 160, 2560)),
           clean: bool(args.clean, true),
@@ -1871,11 +1861,8 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
             style: style as SlabStyle,
             holes,
           }
-          for (const hole of holes) {
-            if (!slabHoleFits(candidate, hole)) {
-              return errorResult('洞口超出楼板范围，或楼板尺寸不足以包含该洞口。')
-            }
-          }
+          const error = checkSlabHoles(candidate)
+          if (error) return errorResult(error)
         }
         const slab = createSlabEntity({
           x,
@@ -1910,8 +1897,8 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           cutInput = {
             x: entity.x,
             z: entity.z,
-            width: model.footprint[0] * entity.scale,
-            depth: model.footprint[1] * entity.scale,
+            width: objectSize(entity, model.footprint, model.height)[0],
+            depth: objectSize(entity, model.footprint, model.height)[2],
             rot: entity.rot,
             fromLevelId: entity.levelId,
             allAbove: bool(args.allAbove),
@@ -1967,6 +1954,13 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const rot = num(args.rot, 0, -Math.PI * 20, Math.PI * 20)
         const scale = num(args.scale, 1, 0.2, 8)
         const scaleY = num(args.scaleY, 1, 0.2, 6)
+        const offsetY = num(args.offsetY, 0, -500, 500)
+        if (offsetY !== 0) {
+          const center = getEditorScene()?.getView().target ?? [0,0,0]
+          const result = placeObject(modelId, x ?? center[0], z ?? center[2], rot, scale, scaleY, offsetY)
+          if (!result.entity) return errorResult(result.error)
+          return toolResult({ id: result.entity.id, entity: result.entity })
+        }
         if (MODEL_MAP.has(modelId)) {
           const result = runSingle(
             {
@@ -2364,10 +2358,10 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
       }
       case 'set_visual_style': {
         const style = str(args.style, 'mono')
-        if (!['mono', 'daylight', 'sunset', 'blueprint'].includes(style)) {
-          return errorResult('style 必须是 mono/daylight/sunset/blueprint。')
+        if (!isVisualStyle(style)) {
+          return errorResult('可选样式为 ' + Object.keys(VISUAL_STYLES).join(' / '))
         }
-        useEditor.getState().patchSettings({ visualStyle: style as 'mono' | 'daylight' | 'sunset' | 'blueprint' })
+        useEditor.getState().patchSettings({ visualStyle: style })
         return toolResult({ style })
       }
       case 'set_quality': {
@@ -2380,17 +2374,29 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
       }
       case 'set_settings': {
         const patch: Record<string, unknown> = {}
-        for (const key of ['gridSnap', 'angleSnap', 'showGrid', 'showRoofs', 'isolateLevel', 'planMode', 'shadows'] as const) {
+        for (const key of ['gridSnap', 'showDimensions', 'joinWallEnds', 'angleSnap', 'showGrid', 'showRoofs', 'isolateLevel', 'planMode', 'planSite', 'shadows'] as const) {
           if (args[key] !== undefined) patch[key] = bool(args[key])
+        }
+        if (args.gridStepMm !== undefined) {
+          if (!GRID_STEPS_MM.some((step) => step === args.gridStepMm)) return errorResult('不支持的吸附步长。')
+          patch.gridStepMm = args.gridStepMm
+        }
+        if (args.lengthUnit !== undefined) {
+          if (args.lengthUnit !== 'm' && args.lengthUnit !== 'mm') return errorResult('长度单位应为 m 或 mm。')
+          patch.lengthUnit = args.lengthUnit
         }
         if (args.quality !== undefined) {
           const quality = str(args.quality)
           if (!['auto', 'high', 'balanced', 'low'].includes(quality)) return errorResult('未知 quality。')
           patch.quality = quality
         }
+        if (args.lineWeight !== undefined) {
+          if (typeof args.lineWeight !== 'number' || ![0.7, 1, 1.65].includes(args.lineWeight)) return errorResult('轮廓线宽无效。')
+          patch.lineWeight = args.lineWeight
+        }
         if (args.visualStyle !== undefined) {
           const style = str(args.visualStyle)
-          if (!['mono', 'daylight', 'sunset', 'blueprint'].includes(style)) return errorResult('未知 visualStyle。')
+          if (!isVisualStyle(style)) return errorResult('未知 visualStyle。')
           patch.visualStyle = style
         }
         if (Object.keys(patch).length === 0) return errorResult('没有提供任何设置项。')
@@ -2487,10 +2493,12 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
       case 'save_project': {
         const path = str(args.path)
         if (!path) return errorResult('必须提供绝对文件路径 path。')
+        const revision = useEditor.getState().revision
         const payload = getProjectPayload(getEditorScene())
-        await saveBytes(path, new TextEncoder().encode(JSON.stringify(payload, null, 2)))
-        useEditor.getState().markClean()
-        return toolResult({ path, bytes: JSON.stringify(payload).length }, `已保存项目到 ${path}`)
+        const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2))
+        await saveBytes(path, bytes)
+        if (useEditor.getState().revision === revision) useEditor.getState().markClean()
+        return toolResult({ path, bytes: bytes.byteLength }, `已保存项目到 ${path}`)
       }
       case 'export_scene': {
         const format = str(args.format) as ExportFormat

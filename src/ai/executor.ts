@@ -9,6 +9,8 @@ import {
 import { useEditor, uid } from '../editor/store'
 import { getEditorScene } from '../editor/engineRef'
 import { getModel } from '../models/registry'
+import { checkWallEdit } from '../editor/validation'
+import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
 import { getPathBundle } from '../editor/geom'
 import { roomAt, nearestRoom, roomsForDocument, type RoomHit } from './context'
 import { SceneBuilder } from './builder'
@@ -224,7 +226,7 @@ export function executePlan(plan: AiActionPlan, options: ExecuteOptions = {}): A
       }
     }
   } catch (error) {
-    if (mutating) store.undo()
+    if (mutating) useEditor.setState(store, true)
     return {
       ok: false,
       summary: 'AI 操作失败，场景已回滚',
@@ -236,8 +238,8 @@ export function executePlan(plan: AiActionPlan, options: ExecuteOptions = {}): A
   }
 
   if (mutating && !changed && created.length === 0) {
-    // A history entry with no change is pointless; undo the no-op snapshot.
-    store.undo()
+    // A no-op must preserve the user's existing redo chain and clean state.
+    useEditor.setState(store, true)
   }
 
   const counts: Record<string, number> = {}
@@ -1043,6 +1045,14 @@ function modifySelected(action: Extract<AiAction, { type: 'modify_selected' }>):
     patch.color = color
   }
   if (Object.keys(patch).length === 0) throw new Error('没有可应用的修改参数。')
+  if (selected.kind === 'wall' && patch.height !== undefined) {
+    const check = checkWallEdit({ ...selected, ...patch }, Object.values(state.doc.entities))
+    if (!check.valid) throw new Error(check.reason)
+  } else if (selected.kind === 'slab') {
+    const next = { ...selected, ...patch }
+    const error = checkSlabHoles({ ...next, holes: moveSlabHoles(selected, next) })
+    if (error) throw new Error(error)
+  }
   state.updateEntity(selected.id, patch, false)
   return {
     notes: [

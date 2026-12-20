@@ -21,10 +21,17 @@ for (let i = 0; i < STEPS; i++) {
   const top = RISE * (i + 1)
   const front = Z0 - TREAD * i
   const z = front - TREAD / 2
-  parts.push(box(STEP_W, top, TREAD, 0, top / 2, z, C.concrete, { mat: 'stone' }))
-  parts.push(box(STEP_W + 0.02, 0.04, TREAD + 0.02, 0, top - 0.02, z, C.stone, { mat: 'stone' }))
-  parts.push(box(STEP_W - 0.04, RISE - 0.03, 0.03, 0, top - RISE / 2, front - 0.015, C.sand, { mat: 'stone' }))
-  parts.push(box(STEP_W - 0.02, 0.008, 0.026, 0, top + 0.004, front - 0.013, C.brass, { mat: 'metal' }))
+  // Leave space for the nosing and independent risers. A 4 mm open joint
+  // separates adjacent stone panels, with staggered vertical seams.
+  parts.push(box(STEP_W, top - 0.041, TREAD - 0.031, 0, (top - 0.041)/2, z-0.0155, C.concrete, { mat: 'stone' }))
+  const panels = 9 + i % 2
+  const width = STEP_W/panels
+  for (let j = 0; j < panels; j++) {
+    const x = (j - (panels-1)/2)*width
+    parts.push(box(width-0.004,0.04,TREAD+0.01,x,top-0.02,z+0.005,j%3 ? C.stone : '#a4a29b',{ mat:'stone' }))
+    parts.push(box(width-0.004,RISE-0.041,0.03,x,top-(RISE+0.041)/2,front-0.015,C.sand,{mat:'stone'}))
+    parts.push(box(width-0.005,0.018,0.005,x,top-0.014,front+0.0125,C.brass,{mat:'metal'}))
+  }
   for (const dz of [0.13, 0.25]) {
     parts.push(box(STEP_W - 0.12, 0.006, 0.018, 0, top + 0.003, front - dz, C.brass, { mat: 'metal' }))
   }
@@ -36,7 +43,7 @@ for (const side of [-1, 1]) {
   parts.push(box(WALL_T, 0.98, 2.4, x, 0.49, 0, C.concrete, { mat: 'stone' }))
   parts.push(box(WALL_T + 0.04, 0.07, 2.44, x, 1.015, 0, C.stone, { mat: 'stone' }))
   for (const z of [-0.65, 0, 0.65]) {
-    parts.push(box(0.008, 0.54, 0.5, side * 5.996, 0.55, z, C.graphite, { mat: 'stone' }))
+    parts.push(box(0.008, 0.54, 0.5, side * 6.003, 0.55, z, C.graphite, { mat: 'stone' }))
   }
   parts.push(box(WALL_T + 0.02, 0.02, 0.03, x, 0.995, -1.19, C.stone, { mat: 'stone' }))
   parts.push(box(WALL_T + 0.02, 0.02, 0.03, x, 0.995, 1.19, C.stone, { mat: 'stone' }))

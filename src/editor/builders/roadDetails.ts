@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { canopyGeometry } from '../../models/canopy'
 import { GeometryCollector, stripGeometry } from '../collector'
 import { polygonArea, polygonCentroid, type PathSample } from '../geom'
 import type { Vec2 } from '../types'
@@ -50,7 +51,6 @@ interface PathPoint {
   side: THREE.Vector3
 }
 
-const CANOPY_GEO = new THREE.IcosahedronGeometry(1, 0)
 const ROCK_GEO = new THREE.IcosahedronGeometry(1, 0)
 
 /** Deterministic 0..1 hash, used for every scatted detail. */
@@ -313,8 +313,8 @@ function addCanopy(
   rotY: number,
   material: THREE.Material,
 ) {
-  const geometry = CANOPY_GEO.clone()
-  geometry.scale(radius, radius * 0.82, radius)
+  const geometry = canopyGeometry(radius, rotY, true)
+  geometry.scale(1, 0.94, 0.86)
   geometry.rotateY(rotY)
   geometry.translate(x, y, z)
   col.add(geometry, material)
@@ -344,11 +344,19 @@ function addTreePit(
   const x = point.pos.x + point.side.x * lateral
   const z = point.pos.z + point.side.z * lateral
   const base = topY + 0.01
-  const height = 1.35 + hash01(seed, 8) * 0.55
-  col.addBox(0.07, height, 0.07, x, base + height / 2, z, m.trunk, hash01(seed, 9) * 0.8)
-  const crown = 0.46 + hash01(seed, 10) * 0.16
-  addCanopy(col, x, base + height + crown * 0.55, z, crown, hash01(seed, 11) * Math.PI, m.foliage)
-  addCanopy(col, x + 0.16, base + height + crown * 1.05, z - 0.1, crown * 0.68, hash01(seed, 12) * Math.PI, m.foliage)
+  const height = 1.74 + hash01(seed, 8) * 0.73
+  const trunk = new THREE.CylinderGeometry(0.03, 0.066, height, 9)
+  trunk.translate(x, base + height / 2, z)
+  col.add(trunk, m.trunk)
+  const crown = 0.71 + hash01(seed, 10) * 0.41
+  for (let i = 0; i < 5; i++) {
+    const a = i * 2.4 + hash01(seed, 11) * Math.PI
+    const r = crown * (i === 4 ? 0.09 : 0.52)
+    const tx = x + Math.cos(a) * r, tz = z + Math.sin(a) * r
+    const ty = base + height + crown * (0.18 + i * 0.23)
+    col.addBeam(new THREE.Vector3(x, base + height - 0.38, z), new THREE.Vector3(tx, ty, tz), 0.031, 0.031, m.trunk)
+    addCanopy(col, tx, ty, tz, crown * (0.49 + hash01(seed, 12 + i) * 0.28), a, m.foliage)
+  }
 }
 
 /** Tactile guide strips, street tree pits and crossing warning pads. */

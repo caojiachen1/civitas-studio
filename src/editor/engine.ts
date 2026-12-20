@@ -1,11 +1,22 @@
+import { cyclesPacket, type RenderOptions } from './cycles'
+import { objectScale } from './objectSize'
+import { spatialDistance, surfaceSnap } from './measure'
+import { Linework } from './linework'
 import * as THREE from 'three'
+import { interiorViews } from './interiorViews'
+import { SectionCaps } from './section'
+import { siteEntity, siteModel } from './planSize'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
+import { draftPoint, endPoint, formatLength, parseValue, wallAngle } from './precision'
+import { PlanDrawing } from './planDrawing'
 import { CameraRig } from './cameraRig'
 import { setupEnvironment, type EnvironmentRig } from './environment'
 import { useEditor, uid, type EditorState } from './store'
 import { useRuntime } from './runtime'
 import {
   DOOR_STYLES,
+  ELEVATIONS,
+  type Projection,
   WINDOW_STYLES,
   type EditorDocument,
   type BuildingSession,
@@ -17,14 +28,16 @@ import {
   type RoofEntity,
   type SlabEntity,
   type Vec2,
+  usesDepthPass,
   type ViewState,
   type WallEntity,
   type RenderQuality,
   type VisualStyle,
 } from './types'
+import { squareEnds, wallJoints, type WallEnds } from './wallJoints'
 import { buildWall } from './builders/walls'
 import { buildPath, tickWater } from './builders/paths'
-import { buildSlab } from './builders/slabs'
+import { buildSlab, moveSlabHoles } from './builders/slabs'
 import { buildRoof } from './builders/roofs'
 import { roomAtPoint } from './builders/rooms'
 import { createModelObject } from '../models/kit'
@@ -36,22 +49,24 @@ import {
   getPathBundle,
   nearestPointOnWalls,
   projectPointOnSegment,
-  snapAngle,
   snapValue,
 } from './geom'
 import {
   checkBuildingPlacement,
   checkObjectPlacement,
+  objectOBB,
+  onWorktop,
   checkOpeningPlacement,
   checkPathPlacement,
   checkWallPlacement,
+  checkWallEdit,
 } from './validation'
 import { applyGhost, GHOST_INVALID_MATERIAL, GHOST_VALID_MATERIAL } from './visuals'
-import { createPlanRoom, isTopLevel } from './plan'
-import { buildBuildingShell, getBuildingTemplate, type BuildingTemplate } from './buildings'
+import { createPlanRoom, isTopLevel, planPlacementError } from './plan'
+import { buildBuildingShell, createBuildingEntity, getBuildingTemplate, type BuildingTemplate } from './buildings'
 
 const PLAN_OUTLINE_VALID = new THREE.LineBasicMaterial({
-  color: '#e8e8e8',
+  color: '#f5f5f5',
   transparent: true,
   opacity: 0.95,
   depthTest: false,
@@ -72,7 +87,7 @@ function boundsPayload(box: THREE.Box3): SceneBounds {
   }
 }
 
-function readCanvas(source: HTMLCanvasElement, options: SceneCaptureOptions): SceneCaptureResult {
+function readCanvas(source: HTMLCanvasElement, options: SceneCaptureOptions): Omit<SceneCaptureResult, 'eye' | 'target'> {
   const maxSize = Math.max(96, Math.min(4096, Math.round(options.maxSize ?? 1280)))
   const ratio = Math.min(1, maxSize / Math.max(source.width, source.height))
   const width = Math.max(1, Math.round(source.width * ratio))
@@ -140,6 +155,7 @@ interface BuildingPreview {
 
 interface ObjectPreview {
   modelId: string
+  offsetY: number
   x: number
   z: number
   rot: number
@@ -161,7 +177,7 @@ type InteractionEvent = PointerEvent | MouseEvent
 
 const SHARED_HANDLE_GEOMETRY = new THREE.IcosahedronGeometry(1, 1)
 const HANDLE_MATERIAL = new THREE.MeshBasicMaterial({
-  color: '#ffffff',
+  color: '#f5f5f5',
   transparent: true,
   opacity: 0.98,
   depthTest: false,
@@ -179,6 +195,7 @@ const SNAP_MATERIAL = new THREE.MeshBasicMaterial({
   transparent: true,
   opacity: 0.92,
   depthTest: false,
+  depthWrite: false,
   side: THREE.DoubleSide,
 })
 const DRAFT_MATERIAL = new THREE.MeshBasicMaterial({
@@ -212,6 +229,8 @@ export interface SceneCaptureOptions {
 }
 
 export interface SceneCaptureResult {
+  eye: [number, number, number]
+  target: [number, number, number]
   mime: string
   dataUrl: string
   base64: string
@@ -223,12 +242,22 @@ export class EditorScene {
   private container: HTMLElement
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
+  private section = new SectionCaps()
+  private sectionView?: ViewState
+  private sectionLevel?: string
+  private get cutting() {
+    return !this.rig.planLock && this.state.settings.sectionHeight !== null
+  }
+  // Draw controls after the monochrome pass. Their selection and axis colours
+  // must not depend on the material or the depth of the surface below.
+  private guides = new THREE.Scene()
   private camera: THREE.PerspectiveCamera
   private rig: CameraRig
   private env: EnvironmentRig
   private canvas: HTMLCanvasElement
   private state: EditorState
   private lastDoc: EditorDocument
+  private wallEnds = new Map<string, WallEnds>()
   private viewMap = new Map<string, EntityView>()
   private world = new THREE.Group()
   private ghostGroup = new THREE.Group()
@@ -240,7 +269,9 @@ export class EditorScene {
   private hoverBox = new THREE.Box3Helper(new THREE.Box3(), '#bdbdbd')
   private snapMarker = new THREE.Group()
   private transformControls: TransformControls
-  private transformMode: 'translate' | 'rotate' = 'translate'
+  private get transformMode() {
+    return useRuntime.getState().transformMode
+  }
   private footprints = new Map<string, [number, number]>()
   private raycaster = new THREE.Raycaster()
   private pointer = new THREE.Vector2()
@@ -251,15 +282,26 @@ export class EditorScene {
   private invalidReason = ''
   private placementRotation = 0
   private wallDraft: WallDraft | null = null
+  private wallLengthText = ''
+  private wallTarget: Vec2 | null = null
+  private dragStart: EditorState | null = null
   private pathDraft: Vec2[] | null = null
   private pathClosed = false
   private slabDrag: SlabDrag | null = null
   private planDrag: SlabDrag | null = null
+  private fixedRoom: SlabDrag | null = null
+  private measurement: SlabDrag | null = null
+  private spatialMeasure: { start: THREE.Vector3; current: THREE.Vector3 } | null = null
+  private measured = false
   private planSavedView: ViewState | null = null
   private planActive = false
+  private drawing = new PlanDrawing()
   private buildingSavedView: ViewState | null = null
-  private planGrid: THREE.GridHelper
-  private handleDrag: { ref: HandleRef; original: Entity } | null = null
+  private planFog: THREE.Scene['fog'] = null
+  private readonly planGround = new THREE.MeshBasicMaterial({ color: '#202020', toneMapped: false })
+  private readonly planFloor = new THREE.MeshBasicMaterial({ color: '#303030', toneMapped: false })
+  private readonly shadowGround = new THREE.ShadowMaterial({ opacity: 0.62, depthWrite: true, fog: false })
+  private handleDrag: { ref: HandleRef } | null = null
   private handleDragHistory = false
   private resizeObserver: ResizeObserver
   private lastFrameTime = performance.now()
@@ -278,7 +320,7 @@ export class EditorScene {
   private tcEventsBound = false
   private tcCommitFrame = 0
   private tcPendingEntityId: string | null = null
-  private customLoading = false
+  private assetLoadId = 0
   private lastClient = { x: 0, y: 0 }
   private objectPreview: ObjectPreview | null = null
   private buildingPreview: BuildingPreview | null = null
@@ -293,17 +335,28 @@ export class EditorScene {
   private pointerMoveFrame = 0
   private pendingPointerEvent: PointerEvent | null = null
 
+  private lastAzimuth = NaN
+  private renderedCamera = -1
+  private lastMotion = performance.now()
+  private refined = false
+  private redraw = true
+
+  private invalidate = () => {
+    this.redraw = true
+  }
+
   constructor(container: HTMLElement) {
     this.container = container
     this.canvas = document.createElement('canvas')
     this.canvas.className = 'scene-canvas'
+    this.canvas.style.position = 'absolute'
     this.canvas.tabIndex = 0
     this.canvas.id = 'civitas-viewport'
     this.canvas.setAttribute('data-automation-id', 'civitas-viewport')
     this.canvas.setAttribute('data-automation-auto', 'false')
     this.canvas.setAttribute('aria-label', '3D 场景视口')
     this.canvas.setAttribute('role', 'application')
-    container.appendChild(this.canvas)
+    container.append(this.canvas, this.drawing.canvas)
     this.state = useEditor.getState()
     this.lastDoc = this.state.doc
 
@@ -313,7 +366,6 @@ export class EditorScene {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.15))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.04
@@ -322,31 +374,41 @@ export class EditorScene {
     this.renderer.shadowMap.autoUpdate = false
 
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.45, 700)
+    this.camera.layers.enable(1)
+    this.raycaster.layers.enable(1)
     this.rig = new CameraRig(this.camera, this.canvas)
+    this.rig.zoomAnchor = (x, y) => this.pickEntityAt(x,y)?.point ?? null
+    this.rig.sectionLock = () => this.cutting
     this.rig.onRightClick = () => this.finishDraftFromRightClick()
     this.env = setupEnvironment(this.scene, this.renderer)
+    // Occlude below-grade geometry without tinting the empty drawing plane.
+    this.shadowGround.transparent = false
+    this.shadowGround.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <tonemapping_fragment>',
+        'gl_FragColor = vec4(vec3(0.014444) * (1.0 - gl_FragColor.a), 1.0);')
+    }
 
     this.world.name = 'world'
-    this.scene.add(this.world)
+    this.scene.add(this.world, this.section)
     this.ghostGroup.name = 'ghost-layer'
     this.scene.add(this.ghostGroup)
     this.handleGroup.name = 'handles'
-    this.scene.add(this.handleGroup)
+    this.guides.add(this.handleGroup)
     this.draftGroup.name = 'draft'
-    this.scene.add(this.draftGroup)
+    this.guides.add(this.draftGroup)
 
     this.selectionBox.visible = false
     const selectionMaterial = this.selectionBox.material as THREE.LineBasicMaterial
     selectionMaterial.depthTest = false
     selectionMaterial.transparent = true
     this.selectionBox.renderOrder = 40
-    this.scene.add(this.selectionBox)
+    this.guides.add(this.selectionBox)
     this.hoverBox.visible = false
     const hoverMaterial = this.hoverBox.material as THREE.LineBasicMaterial
     hoverMaterial.depthTest = false
     hoverMaterial.transparent = true
     this.hoverBox.renderOrder = 39
-    this.scene.add(this.hoverBox)
+    this.guides.add(this.hoverBox)
 
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.17, 32), SNAP_MATERIAL)
     ring.rotation.x = -Math.PI / 2
@@ -356,38 +418,26 @@ export class EditorScene {
     this.snapMarker.add(ring, dot)
     this.snapMarker.visible = false
     this.snapMarker.renderOrder = 45
-    this.scene.add(this.snapMarker)
-
-    this.planGrid = new THREE.GridHelper(140, 140, 0x8c8c8c, 0x3f3f3f)
-    const planGridMaterials = Array.isArray(this.planGrid.material)
-      ? this.planGrid.material
-      : [this.planGrid.material]
-    planGridMaterials.forEach((material) => {
-      material.transparent = true
-      material.opacity = 0.32
-      material.depthWrite = false
-    })
-    this.planGrid.visible = false
-    this.planGrid.renderOrder = 1
-    this.scene.add(this.planGrid)
+    this.guides.add(this.snapMarker)
 
     this.transformControls = new TransformControls(this.camera, this.canvas)
-    this.transformControls.setSize(0.78)
-    this.transformControls.setMode('translate')
-    this.transformControls.showY = false
+    this.transformControls.setSize(0.65)
+    this.transformControls.setColors('#f8f8f8','#b4b4b4','#c8c8c8','#888888')
+    this.transformControls.setMode(this.transformMode)
+    this.transformControls.showY = this.transformMode === 'rotate'
+    this.transformControls.showX = this.transformControls.showZ = !this.transformControls.showY
     this.transformControls.getHelper().visible = false
-    this.scene.add(this.transformControls.getHelper())
+    this.guides.add(this.transformControls.getHelper())
 
     this.bindDomEvents()
     this.bindTransformControls()
     this.unsubscribe = useEditor.subscribe((state) => this.onStoreChange(state))
-    this.refreshFootprints()
     this.syncDocument(true)
     this.applySettings()
     this.updateBaseHint()
     this.publishHint()
 
-    this.resizeObserver = new ResizeObserver(() => this.resize())
+    this.resizeObserver = new ResizeObserver(() => { this.needsResize = true })
     this.resizeObserver.observe(container)
     this.resize()
     this.ensureCustomAssets()
@@ -395,9 +445,11 @@ export class EditorScene {
   }
 
   private bindDomEvents() {
+    this.canvas.addEventListener('webglcontextrestored', this.invalidate)
     this.canvas.addEventListener('pointerdown', this.onPointerDown)
     this.canvas.addEventListener('pointermove', this.onPointerMove)
     this.canvas.addEventListener('pointerup', this.onPointerUp)
+    this.canvas.addEventListener('pointercancel', this.onPointerCancel)
     this.canvas.addEventListener('pointerleave', this.onPointerLeave)
     this.canvas.addEventListener('dblclick', this.onDoubleClick)
     this.canvas.addEventListener('contextmenu', (event) => event.preventDefault())
@@ -407,6 +459,10 @@ export class EditorScene {
   private bindTransformControls() {
     if (this.tcEventsBound) return
     this.tcEventsBound = true
+    this.transformControls.addEventListener('axis-changed', () => {
+      this.invalidate()
+      useRuntime.setState({ transformAxis: this.transformControls.axis ?? undefined })
+    })
     this.transformControls.addEventListener('dragging-changed', (event) => {
       const dragging = Boolean((event as unknown as { value: boolean }).value)
       this.rig.enabled = !dragging
@@ -425,11 +481,12 @@ export class EditorScene {
       if (!entity || !object) return
       if (entity.kind === 'opening') return
       if (!this.tcHistoryPushed) {
+        this.dragStart = this.state
         useEditor.getState().beginHistory('变换构件')
         this.tcHistoryPushed = true
       }
       this.tcMoved = true
-      if (entity.kind === 'object' || entity.kind === 'slab' || entity.kind === 'building') {
+      if (entity.kind === 'slab' || entity.kind === 'building') {
         object.position.y = this.levelElevation(entity.levelId)
       } else if (entity.kind === 'roof') {
         object.position.y = entity.eaveY
@@ -460,19 +517,22 @@ export class EditorScene {
     this.tcPendingEntityId = null
     if (!entity || !object || !pendingId || entity.id !== pendingId) return
     if (entity.kind === 'opening') return
-    if (entity.kind === 'object' || entity.kind === 'slab' || entity.kind === 'building') {
+    if (entity.kind === 'slab' || entity.kind === 'building') {
       object.position.y = this.levelElevation(entity.levelId)
     } else if (entity.kind === 'roof') {
       object.position.y = entity.eaveY
-    } else {
+    } else if (entity.kind !== 'object') {
       return
     }
+    object.updateMatrix()
     useEditor.getState().updateEntity(
       entity.id,
       {
-        x: round3(object.position.x),
-        z: round3(object.position.z),
-        rot: roundTo(object.rotation.y, Math.PI / 12),
+        ...(entity.kind === 'object' && this.transformMode === 'translate' && !this.planActive && this.transformControls.axis?.includes('Y')
+          ? {offsetY: round3(object.position.y - this.levelElevation(entity.levelId))} : {}),
+        x: this.transformMode === 'rotate' ? entity.x : round3(object.position.x),
+        z: this.transformMode === 'rotate' ? entity.z : round3(object.position.z),
+        rot: this.transformMode === 'translate' ? entity.rot : Math.atan2(object.matrix.elements[8], object.matrix.elements[10]),
       },
       false,
     )
@@ -515,22 +575,29 @@ export class EditorScene {
           Object.values(this.state.doc.entities),
           this.footprints,
           entity.id,
+          entity,
         )
         valid = result.valid
         reason = result.reason
       }
     }
+    if (entity.kind === 'building') {
+      const check = checkBuildingPlacement(entity, entity.levelId, this.allEntities(), this.footprints, entity.id)
+      valid = check.valid
+      reason = check.reason
+    }
     if (!valid) {
-      useEditor.getState().undo()
+      this.restoreDrag()
       useRuntime.getState().toast(reason || '位置无效，已还原', 'warn')
     }
+    this.dragStart = null
     this.tcMoved = false
     this.markShadowDirty()
     window.requestAnimationFrame(() => this.refreshSelection())
   }
 
   setTransformMode(mode: 'translate' | 'rotate') {
-    this.transformMode = mode
+    useRuntime.setState({ transformMode: mode })
     this.transformControls.setMode(mode)
     if (mode === 'rotate') {
       this.transformControls.showX = false
@@ -545,9 +612,19 @@ export class EditorScene {
   }
 
   private onStoreChange(next: EditorState) {
+    this.invalidate()
     const prev = this.state
     this.state = next
+    const levelChanged = next.doc.activeLevelId !== prev.doc.activeLevelId
+    const replaced = next.doc !== prev.doc && !next.dirty && next.revision !== prev.revision && !next.past.length
+    if (replaced && !next.buildingSession) this.sectionView = undefined
+    if (levelChanged || replaced) {
+      this.previousDetailView = undefined
+      useRuntime.setState({ interiorId: undefined })
+    }
+    if (prev.selectedId !== next.selectedId) useRuntime.setState({ fixedWallEnd: 'a', planDimensions: [] })
     if (next.doc.customAssets !== prev.doc.customAssets) this.ensureCustomAssets()
+    if (this.wallDraft && prev.doc !== next.doc && [...this.wallDraft.createdIds].some((id) => !next.doc.entities[id])) this.cancelDrafts()
     if (prev.tool !== next.tool) {
       this.cancelDrafts()
       this.placementRotation = 0
@@ -569,17 +646,39 @@ export class EditorScene {
       this.applyVisibility()
     }
     if (prev.doc !== next.doc) {
+      if (this.spatialMeasure || this.measurement) this.cancelDrafts()
       this.syncDocument()
-      this.applyVisibility()
     }
-    if (prev.doc.activeLevelId !== next.doc.activeLevelId && next.settings.planMode) {
-      this.planGrid.position.y = this.activeElevation() + 0.01
-      this.rig.setView(this.planViewForActiveLevel())
+    if (next.settings.planMode && (prev.doc.levels !== next.doc.levels || prev.doc.activeLevelId !== next.doc.activeLevelId)) {
+      if (prev.doc.activeLevelId !== next.doc.activeLevelId) this.rig.setView(this.planViewForActiveLevel())
+      else {
+        this.rig.target.y = this.activeElevation() + 0.5
+        this.rig.apply()
+      }
     }
-    if (prev.selectedId !== next.selectedId || prev.tool !== next.tool || prev.doc !== next.doc) {
+    if (prev.selectedId !== next.selectedId && prev.doc === next.doc && prev.tool === next.tool) {
       this.refreshSelection()
     }
-    if (prev.settings !== next.settings) this.applySettings()
+    if (prev.settings !== next.settings) {
+      if (prev.settings.sectionHeight !== next.settings.sectionHeight) {
+        this.clearHover()
+        if (this.spatialMeasure) this.cancelDrafts()
+      }
+      this.applySettings()
+      if (prev.settings.sectionHeight !== null && next.settings.sectionHeight === null && this.sectionView) {
+        if (this.planActive) this.planSavedView = this.sectionView
+        else this.setView(this.sectionView)
+        this.sectionView = undefined
+      }
+      if (next.settings.planMode && prev.settings.planSite !== next.settings.planSite && !next.settings.planSite) {
+        this.clearHover()
+        this.rig.setView(this.planViewForActiveLevel())
+      }
+      if (prev.settings.lengthUnit !== next.settings.lengthUnit) {
+        this.wallLengthText = ''
+        if (this.measurement || this.spatialMeasure) this.updateMeasurementLabel()
+      }
+    }
     const prevSession = prev.buildingSession
     const nextSession = next.buildingSession
     if (!prevSession && nextSession) {
@@ -595,37 +694,31 @@ export class EditorScene {
       }
       this.applyVisibility()
     } else if (prevSession && nextSession) {
-      if (prevSession.mode !== nextSession.mode || prevSession.buildingId !== nextSession.buildingId) {
-        this.focusBuilding(nextSession)
-      } else if (prev.doc.activeLevelId !== next.doc.activeLevelId) {
+      if (!next.settings.planMode && (prevSession.mode !== nextSession.mode || prevSession.buildingId !== nextSession.buildingId ||
+        prev.doc.activeLevelId !== next.doc.activeLevelId)) {
         this.focusBuilding(nextSession)
       }
       this.applyVisibility()
     }
+    if (this.cutting && this.sectionLevel !== next.doc.activeLevelId) {
+      this.sectionLevel = next.doc.activeLevelId
+      this.isometricView()
+    }
     this.updateBaseHint()
     this.publishHint()
     if (this.wallDraft || this.pathDraft) this.refreshDraftMarkers()
-    if (prev.toolOptions !== next.toolOptions && this.hasPointer && !this.handleDrag) {
+    if ((prev.toolOptions !== next.toolOptions || prev.settings !== next.settings) && this.hasPointer && !this.handleDrag) {
       this.refreshPreviewFromLastPointer()
     }
   }
 
   private async ensureCustomAssets() {
-    if (this.customLoading) return
+    const id = ++this.assetLoadId
     const assets = this.state.doc.customAssets
-    if (assets.length === 0) {
-      this.syncDocument(true)
-      return
-    }
-    this.customLoading = true
-    try {
-      await hydrateCustomAssets(assets)
-      if (this.destroyed) return
-      this.syncDocument(true)
-      this.refreshSelection()
-    } finally {
-      this.customLoading = false
-    }
+    if (!assets.length) return
+    await hydrateCustomAssets(assets)
+    if (this.destroyed || this.assetLoadId !== id) return
+    this.syncDocument(true)
   }
 
   private refreshFootprints() {
@@ -671,16 +764,12 @@ export class EditorScene {
     return { group, ownGeometry: false }
   }
 
-  private createView(entity: Entity, doc: EditorDocument): EntityView | null {
+  private createView(entity: Entity, elevation: number, openings: OpeningEntity[] = []): EntityView | null {
     if (entity.kind === 'opening') return null
-    const elevation = doc.levels.find((level) => level.id === entity.levelId)?.elevation ?? 0
     let group: THREE.Group
     let ownGeometry = true
     if (entity.kind === 'wall') {
-      const openings = Object.values(doc.entities).filter(
-        (item): item is OpeningEntity => item.kind === 'opening' && item.wallId === entity.id,
-      )
-      group = buildWall(entity, openings, elevation)
+      group = buildWall(entity, openings, elevation, this.wallEnds.get(entity.id))
     } else if (entity.kind === 'path') {
       group = buildPath(entity, elevation)
     } else if (entity.kind === 'slab') {
@@ -691,9 +780,9 @@ export class EditorScene {
       const created = this.makeObjectGroup(entity)
       group = created.group
       ownGeometry = created.ownGeometry
-      group.position.set(entity.x, elevation, entity.z)
+      group.position.set(entity.x, elevation + (entity.offsetY ?? 0), entity.z)
       group.rotation.y = entity.rot
-      group.scale.set(entity.scale, entity.scale * (entity.scaleY ?? 1), entity.scale)
+      group.scale.set(...objectScale(entity))
     } else if (entity.kind === 'building') {
       group = buildBuildingShell(entity)
       group.position.set(entity.x, elevation, entity.z)
@@ -701,6 +790,9 @@ export class EditorScene {
     } else {
       return null
     }
+    // The orthographic drawing supplies wall cuts and symbols. Keep their 3D
+    // meshes available for picking, perspective captures and shadows only.
+    if (entity.kind === 'wall') group.traverse((child) => child.layers.set(1))
     group.userData.entityId = entity.id
     group.userData.levelId = entity.levelId
     group.traverse((child) => {
@@ -733,12 +825,10 @@ export class EditorScene {
       return prev.modelId === next.modelId && prev.levelId === next.levelId
     }
     if (next.kind === 'slab' && prev.kind === 'slab') {
-      const holesChanged =
-        JSON.stringify(prev.holes ?? []) !== JSON.stringify(next.holes ?? [])
-      const hasHoles = (prev.holes?.length ?? 0) > 0 || (next.holes?.length ?? 0) > 0
+      // A rigid move changes world-space hole coordinates, but the local mesh is identical.
+      const holes = moveSlabHoles(prev, next)
       return (
-        !hasHoles &&
-        !holesChanged &&
+        JSON.stringify(holes ?? []) === JSON.stringify(next.holes ?? []) &&
         prev.levelId === next.levelId &&
         prev.w === next.w &&
         prev.d === next.d &&
@@ -775,18 +865,18 @@ export class EditorScene {
     if (entity.kind === 'opening') return
     const elevation = this.levelElevation(entity.levelId)
     if (entity.kind === 'object' && view.entity.kind === 'object') {
-      view.group.position.set(entity.x, elevation, entity.z)
-      view.group.rotation.y = entity.rot
-      view.group.scale.set(entity.scale, entity.scale * (entity.scaleY ?? 1), entity.scale)
+      view.group.position.set(entity.x, elevation + (entity.offsetY ?? 0), entity.z)
+      view.group.rotation.set(0, entity.rot, 0)
+      view.group.scale.set(...objectScale(entity))
     } else if (entity.kind === 'slab') {
       view.group.position.set(entity.x, elevation, entity.z)
-      view.group.rotation.y = entity.rot
+      view.group.rotation.set(0, entity.rot, 0)
     } else if (entity.kind === 'roof') {
       view.group.position.set(entity.x, entity.eaveY, entity.z)
-      view.group.rotation.y = entity.rot
+      view.group.rotation.set(0, entity.rot, 0)
     } else if (entity.kind === 'building' && view.entity.kind === 'building') {
       view.group.position.set(entity.x, elevation, entity.z)
-      view.group.rotation.y = entity.rot
+      view.group.rotation.set(0, entity.rot, 0)
     }
     view.entity = entity
     view.group.updateMatrixWorld(true)
@@ -795,46 +885,53 @@ export class EditorScene {
   private syncDocument(force = false) {
     const doc = this.state.doc
     const prevDoc = this.lastDoc
-    this.refreshFootprints()
-    const levelsChanged = prevDoc.levels !== doc.levels
+    if (force || prevDoc.customAssets !== doc.customAssets) this.refreshFootprints()
+    const elevations = new Map(doc.levels.map((level) => [level.id, level.elevation]))
+    const movedLevels = new Set(prevDoc.levels.filter((level) => elevations.get(level.id) !== level.elevation).map((l) => l.id))
     const changedWalls = new Set<string>()
+    const openings = new Map<string, OpeningEntity[]>()
+    for (const entity of Object.values(doc.entities)) {
+      if (entity.kind !== 'opening') continue
+      const list = openings.get(entity.wallId) ?? []
+      list.push(entity)
+      openings.set(entity.wallId, list)
+      if (prevDoc.entities[entity.id] !== entity) changedWalls.add(entity.wallId)
+    }
     if (prevDoc.entities !== doc.entities) {
-      for (const [id, entity] of Object.entries(doc.entities)) {
-        if (entity.kind === 'opening' && prevDoc.entities[id] !== entity) changedWalls.add(entity.wallId)
+      for (const entity of Object.values(prevDoc.entities)) {
+        if (entity.kind === 'opening' && doc.entities[entity.id] !== entity) changedWalls.add(entity.wallId)
       }
-      for (const [id, entity] of Object.entries(prevDoc.entities)) {
-        if (entity.kind === 'opening' && doc.entities[id] !== entity) changedWalls.add(entity.wallId)
+    }
+    if (force || [doc, prevDoc].some(d => Object.values(d.entities).some(e =>
+      e.kind === 'wall' && doc.entities[e.id] !== prevDoc.entities[e.id]))) {
+      const joints = wallJoints(Object.values(doc.entities))
+      for (const [id, ends] of joints) {
+        const previous = this.wallEnds.get(id) ?? squareEnds
+        if (ends.some((v, i) => v !== previous[i])) changedWalls.add(id)
       }
+      this.wallEnds = joints
     }
     const currentIds = new Set<string>()
     for (const [id, entity] of Object.entries(doc.entities)) {
       if (entity.kind === 'opening') continue
       currentIds.add(id)
       const existing = this.viewMap.get(id)
+      const levelMoved = movedLevels.has(entity.levelId)
       const mustRebuild =
         force ||
-        levelsChanged ||
+        levelMoved ||
         !existing ||
         existing.entity !== entity ||
         (entity.kind === 'wall' && changedWalls.has(id))
-      if (existing && !mustRebuild) {
-        if (existing.entity !== entity) {
-          if (this.canFastApply(existing.entity, entity)) {
-            this.applyFastTransform(existing, entity)
-          } else {
-            existing.entity = entity
-          }
-        }
-        continue
-      }
-      if (existing && !force && !levelsChanged && existing.entity !== entity) {
+      if (existing && !mustRebuild) continue
+      if (existing && !force && !levelMoved && existing.entity !== entity) {
         if (this.canFastApply(existing.entity, entity)) {
           this.applyFastTransform(existing, entity)
           continue
         }
       }
       if (existing) this.removeView(id)
-      const view = this.createView(entity, doc)
+      const view = this.createView(entity, elevations.get(entity.levelId) ?? 0, openings.get(id))
       if (view) this.viewMap.set(id, view)
     }
     for (const id of [...this.viewMap.keys()]) {
@@ -857,19 +954,24 @@ export class EditorScene {
   private isEntityVisible(entity: Entity): boolean {
     const state = this.state
     const active = state.doc.activeLevelId
+    if (this.rig.planLock) return entity.kind !== 'roof' && this.entityLevelId(entity) === active &&
+      (state.settings.planSite || !siteEntity(entity))
+    if (this.cutting) return entity.kind !== 'roof' && this.entityLevelId(entity) === active && !siteEntity(entity) &&
+      (entity.kind !== 'object' || (entity.offsetY ?? 0) < this.section.plane.constant - this.activeElevation())
+    if (this.rig.projection in ELEVATIONS && (entity.kind === 'path' ||
+      (entity.kind === 'object' && siteModel(entity.modelId)))) return false
     const session = state.buildingSession
     if (session) {
       if (session.mode === 'interior') {
         if (entity.kind === 'roof') return false
-        if (entity.kind === 'slab') return true
+        if (entity.kind === 'slab') return this.levelElevation(entity.levelId) <= this.activeElevation()
         return this.entityLevelId(entity) === active
       }
       return !(entity.kind === 'roof' && !state.settings.showRoofs)
     }
     return (
-      (!(state.settings.isolateLevel || state.settings.planMode) ||
-        this.entityLevelId(entity) === active) &&
-      !(entity.kind === 'roof' && (!state.settings.showRoofs || state.settings.planMode))
+      (!state.settings.isolateLevel || this.entityLevelId(entity) === active) &&
+      !(entity.kind === 'roof' && !state.settings.showRoofs)
     )
   }
 
@@ -882,7 +984,7 @@ export class EditorScene {
   private updateObjectLod() {
     const state = this.state
     if (state.buildingSession || state.settings.planMode) return
-    if (state.settings.quality === 'high') {
+    if (this.refined || state.settings.quality === 'high') {
       if (this.lodHidden.size > 0) {
         this.lodHidden.clear()
         this.applyVisibility()
@@ -899,13 +1001,16 @@ export class EditorScene {
       if (entity.kind !== 'object') continue
       const model = getModel(entity.modelId)
       const asset = model ? null : state.doc.customAssets.find((item) => item.id === entity.modelId)
-      const worldHeight = (model?.height ?? asset?.height ?? 1) * entity.scale
+      const worldHeight = (model?.height ?? asset?.height ?? 1) * entity.scale * (entity.scaleY ?? 1)
       const elevation = this.levelElevation(entity.levelId)
       const dx = this.camera.position.x - entity.x
-      const dy = this.camera.position.y - (elevation + worldHeight / 2)
+      const dy = this.camera.position.y - (elevation + (entity.offsetY ?? 0) + worldHeight / 2)
       const dz = this.camera.position.z - entity.z
-      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz)
-      const pixels = (worldHeight / Math.max(distance, 0.1)) * scale
+      const distance = this.rig.parallel ? this.rig.distance : Math.sqrt(dx * dx + dy * dy + dz * dz)
+      const footprint = model?.footprint ?? asset?.footprint ?? [0,0]
+      const [sx,,sz] = objectScale(entity)
+      const extent = Math.max(worldHeight, footprint[0]*sx, footprint[1]*sz)
+      const pixels = (extent / Math.max(distance, 0.1)) * scale
       const shouldHide = pixels < 6 && id !== state.selectedId && this.isEntityVisible(entity)
       if (shouldHide !== this.lodHidden.has(id)) {
         if (shouldHide) this.lodHidden.add(id)
@@ -916,20 +1021,41 @@ export class EditorScene {
     if (changed) this.applyVisibility()
   }
 
-  private applyVisibility() {
+  private applyVisibility(updateControls = true) {
+    this.invalidate()
     const state = this.state
+    const height = state.settings.sectionHeight
+    this.section.visible = this.cutting
+    if (this.cutting && height !== null) {
+      this.section.update(state.doc.entities,this.wallEnds,state.doc.activeLevelId,this.activeElevation(),height)
+      this.section.updateMatrixWorld()
+    } else if (height === null && this.section.children.length) this.section.clearMeshes()
+    this.env.ground.visible = this.rig.planLock || !(this.rig.projection in ELEVATIONS)
+    this.env.grid.visible = this.env.ground.visible && state.settings.showGrid && !this.rig.planLock
+    this.env.grid.position.y = this.cutting ? this.activeElevation() - 0.008 : 0.006
+    this.env.ground.material = this.rig.planLock ? this.planGround
+      : state.settings.visualStyle === 'graphite' ? this.shadowGround : this.env.groundMaterial
+    this.env.ground.position.y = this.rig.planLock || this.cutting ? this.activeElevation() - 0.015 : -0.015
     if (state.buildingSession || state.settings.planMode) this.lodHidden.clear()
     for (const view of this.viewMap.values()) {
       if (view.entity.kind === 'opening') continue
       const lodHidden = this.lodHidden.has(view.entity.id) && view.entity.id !== state.selectedId
       view.group.visible = this.isEntityVisible(view.entity) && !lodHidden
+      if (view.entity.kind === 'slab') {
+        for (const child of view.group.children) {
+          if (!(child instanceof THREE.Mesh) || child.userData.surface !== 'floor-top') continue
+          child.userData.surfaceMaterial ??= child.material
+          child.material = this.rig.planLock ? this.planFloor : child.userData.surfaceMaterial
+        }
+      }
     }
-    if (state.selectedId) {
+    if (updateControls && state.selectedId) {
       const entity = state.doc.entities[state.selectedId]
       const visible = Boolean(entity && this.isEntityVisible(entity))
       this.selectionBox.visible = Boolean(
         visible &&
           entity?.kind !== 'path' &&
+          !(this.planActive && entity && ['wall','opening','object','slab'].includes(entity.kind)) &&
           this.selectionBox.box &&
           !this.selectionBox.box.isEmpty(),
       )
@@ -944,18 +1070,19 @@ export class EditorScene {
   private applySettings() {
     const settings = this.state.settings
     if (this.appliedVisualStyle !== settings.visualStyle) {
+      this.needsResize = true
       this.appliedVisualStyle = settings.visualStyle
       this.env.applyStyle(settings.visualStyle)
+      this.markShadowDirty()
     }
-    this.env.grid.visible = settings.showGrid && !settings.planMode
-    this.planGrid.visible = settings.planMode && settings.showGrid
-    this.planGrid.position.y = this.activeElevation() + 0.01
     const previousShadows = this.renderer.shadowMap.enabled
-    this.renderer.shadowMap.enabled = settings.shadows
-    this.env.sun.castShadow = settings.shadows
-    this.transformControls.setTranslationSnap(settings.gridSnap ? 0.25 : null)
+    const shadows = settings.shadows && !settings.planMode && settings.sectionHeight === null
+    this.renderer.shadowMap.enabled = shadows
+    this.env.sun.castShadow = shadows
+    this.transformControls.setSize(settings.planMode ? 0.45 : 0.65)
+    this.transformControls.setTranslationSnap(settings.gridSnap ? this.gridStep : null)
     this.transformControls.setRotationSnap(settings.angleSnap ? Math.PI / 12 : null)
-    if (previousShadows !== settings.shadows) {
+    if (previousShadows !== shadows) {
       this.scene.traverse((child) => {
         if (child instanceof THREE.Mesh) {
           const materials = Array.isArray(child.material) ? child.material : [child.material]
@@ -967,6 +1094,7 @@ export class EditorScene {
     }
     this.syncQuality()
     this.applyPlanMode()
+    this.syncProjection()
     this.applyVisibility()
     this.refreshSelection()
     this.markShadowDirty()
@@ -975,14 +1103,21 @@ export class EditorScene {
   private applyPlanMode() {
     const enabled = this.state.settings.planMode
     if (enabled === this.planActive) return
+    this.cancelDrafts()
     this.planActive = enabled
+    this.drawing.canvas.hidden = true
+    useRuntime.setState({ planDimensions: [] })
     this.rig.planLock = enabled
+    this.canvas.setAttribute('aria-label', enabled ? '楼层平面视口' : '3D 场景视口')
     if (enabled) {
       this.planSavedView = this.rig.getView()
+      this.planFog = this.scene.fog
+      this.scene.fog = null
       this.rig.setView(this.planViewForActiveLevel())
       return
     }
-    this.rig.planLock = false
+    this.scene.fog = this.planFog
+    this.env.applyStyle(this.state.settings.visualStyle)
     if (this.planSavedView) {
       this.rig.setView(this.planSavedView)
       this.planSavedView = null
@@ -999,29 +1134,31 @@ export class EditorScene {
   private planViewForActiveLevel(): ViewState {
     const levelId = this.state.doc.activeLevelId
     const box = new THREE.Box3()
-    let found = false
+    // Keep the editable building in frame even when a site has long roads and rivers.
+    const site = new THREE.Box3()
     for (const view of this.viewMap.values()) {
       if (view.entity.kind === 'opening' || view.entity.kind === 'roof') continue
       if (this.entityLevelId(view.entity) !== levelId) continue
-      box.expandByObject(view.group)
-      found = true
+      const isPlan = view.entity.kind === 'wall' || view.entity.kind === 'slab' || view.entity.kind === 'building'
+      if (isPlan && (this.state.settings.planSite || !siteEntity(view.entity))) box.expandByObject(view.group)
+      else site.expandByObject(view.group)
     }
-    if (!found || box.isEmpty()) {
+    if (box.isEmpty()) box.copy(site)
+    if (box.isEmpty()) {
       return {
         target: [0, this.activeElevation() + 0.5, 0],
         distance: 32,
         azimuth: 0,
-        polar: 0.16,
+        polar: 0,
       }
     }
     const center = box.getCenter(new THREE.Vector3())
     const size = box.getSize(new THREE.Vector3())
-    const span = Math.max(size.x, size.z, 10)
     return {
       target: [center.x, this.activeElevation() + 0.5, center.z],
-      distance: clamp(span * 1.35, 14, 150),
+      distance: this.rig.planDistance(size.x, size.z),
       azimuth: 0,
-      polar: 0.16,
+      polar: 0,
     }
   }
 
@@ -1063,11 +1200,11 @@ export class EditorScene {
           ? requested
           : 'balanced'
     this.effectiveQuality = effective
-    if (this.appliedQuality === effective) return
+    if (this.appliedQuality === effective && this.planActive === this.state.settings.planMode) return
     this.appliedQuality = effective
-    const pixelCaps = { high: 1.6, balanced: 1.15, low: 0.75 }
+    const pixelCaps = { high: 2, balanced: 1.25, low: 1 }
     const shadowSizes = { high: 2048, balanced: 1024, low: 512 }
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCaps[effective]))
+    this.pixelCap = this.state.settings.planMode ? 2 : pixelCaps[effective]
     const sun = this.env.sun
     const shadowSize = shadowSizes[effective]
     if (sun.shadow.mapSize.x !== shadowSize) {
@@ -1075,12 +1212,12 @@ export class EditorScene {
       sun.shadow.map?.dispose()
       sun.shadow.map = null
     }
-    this.resize()
+    this.needsResize = true
     this.markShadowDirty()
   }
 
   private updateAutoQuality(fps: number, now: number) {
-    if (this.state.settings.quality !== 'auto') {
+    if (this.planActive || this.state.settings.quality !== 'auto') {
       this.highFpsWindows = 0
       return
     }
@@ -1101,7 +1238,7 @@ export class EditorScene {
       this.syncQuality()
       return
     }
-    if (fps > 72) this.highFpsWindows++
+    if (fps >= 56) this.highFpsWindows++
     else this.highFpsWindows = 0
     if (this.highFpsWindows >= 3 && this.effectiveQuality !== 'high') {
       this.effectiveQuality = this.effectiveQuality === 'low' ? 'balanced' : 'high'
@@ -1114,6 +1251,7 @@ export class EditorScene {
 
   private refreshSelection() {
     if (this.destroyed) return
+    this.invalidate()
     if (this.transformControls.dragging) {
       this.updateSelectionBox()
       return
@@ -1136,12 +1274,13 @@ export class EditorScene {
       this.transformControls.getHelper().visible = false
       return
     }
-    const box = this.selectionBoxFor(entity, view)
+    this.handleGroup.visible = true
+    const box = this.entityBox(entity)
     if (!box || box.isEmpty()) {
       this.selectionBox.visible = false
       return
     }
-    if (entity.kind === 'path') {
+    if (entity.kind === 'path' || (this.planActive && ['wall','opening','object','slab'].includes(entity.kind))) {
       this.selectionBox.visible = false
     } else {
       this.selectionBox.box.copy(box).expandByScalar(0.025)
@@ -1163,6 +1302,7 @@ export class EditorScene {
     if (transformable && this.state.tool === 'select') {
       if (this.transformControls.object !== view.group) this.transformControls.attach(view.group)
       this.transformControls.setMode(this.transformMode)
+      this.transformControls.showY = this.transformMode === 'rotate' || (entity.kind === 'object' && !this.planActive)
       this.transformControls.getHelper().visible = true
       this.transformControls.getHelper().updateMatrixWorld(true)
     } else {
@@ -1173,10 +1313,10 @@ export class EditorScene {
 
   private updateSelectionBox() {
     const entity = this.selectedEntity()
-    if (!entity) return
+    if (!entity || (this.planActive && (entity.kind === 'object' || entity.kind === 'slab'))) return
     const view = this.viewMap.get(entity.id)
     if (!view) return
-    const box = this.selectionBoxFor(entity, view)
+    const box = this.entityBox(entity)
     if (!box || box.isEmpty()) {
       this.selectionBox.visible = false
       return
@@ -1184,28 +1324,6 @@ export class EditorScene {
     this.selectionBox.box.copy(box).expandByScalar(0.025)
     this.selectionBox.updateMatrixWorld(true)
     this.selectionBox.visible = true
-  }
-
-  private selectionBoxFor(entity: Entity, view: EntityView): THREE.Box3 | null {
-    if (entity.kind === 'opening') {
-      const wall = this.state.doc.entities[entity.wallId]
-      if (!wall || wall.kind !== 'wall') return null
-      const wallView = this.viewMap.get(wall.id)
-      if (!wallView) return null
-      const thickness = wall.thickness / 2 + 0.04
-      const box = new THREE.Box3()
-      const points: THREE.Vector3[] = []
-      for (const x of [entity.offset - entity.width / 2, entity.offset + entity.width / 2]) {
-        for (const y of [entity.sill, entity.sill + entity.height]) {
-          for (const z of [-thickness, thickness]) {
-            points.push(wallView.group.localToWorld(new THREE.Vector3(x, y, z)))
-          }
-        }
-      }
-      box.setFromPoints(points)
-      return box
-    }
-    return new THREE.Box3().setFromObject(view.group)
   }
 
   private clearHandleGroup() {
@@ -1218,7 +1336,7 @@ export class EditorScene {
   }
 
   private handleScale(): number {
-    return clamp(this.rig.distance * 0.0085, 0.1, 0.32)
+    return this.planActive ? 6 * this.rig.metresPerPixel : clamp(this.rig.distance * 0.0085, 0.015, 0.32)
   }
 
   private addHandle(position: THREE.Vector3, data: Record<string, unknown>) {
@@ -1271,7 +1389,7 @@ export class EditorScene {
   private refreshDraftMarkers() {
     this.clearDraftGroup()
     const elevation = this.activeElevation()
-    const scale = clamp(this.rig.distance * 0.007, 0.09, 0.26)
+    const scale = this.planActive ? 4 * this.rig.metresPerPixel : clamp(this.rig.distance * 0.007, 0.015, 0.26)
     if (this.wallDraft) {
       for (const point of this.wallDraft.points) {
         const marker = new THREE.Mesh(SHARED_HANDLE_GEOMETRY, DRAFT_MATERIAL)
@@ -1303,8 +1421,8 @@ export class EditorScene {
   private showSnapMarker(point: Vec2, valid: boolean) {
     const elevation = this.activeElevation()
     this.snapMarker.position.set(point[0], elevation + 0.02, point[1])
-    this.snapMarker.scale.setScalar(clamp(this.rig.distance * 0.055, 0.7, 2.4))
-    ;(SNAP_MATERIAL as THREE.MeshBasicMaterial).color.set(valid ? '#ffffff' : '#ff5a56')
+    this.snapMarker.scale.setScalar(this.planActive ? this.rig.metresPerPixel * 50 : clamp(this.rig.distance * 0.055, 0.08, 2.4))
+    SNAP_MATERIAL.color.set(valid ? '#ffffff' : '#ff5a56')
     this.snapMarker.visible = true
   }
 
@@ -1316,7 +1434,7 @@ export class EditorScene {
     if (this.ghostGroup.children.length > 0) {
       if (this.ghostOwnGeometry) {
         this.ghostGroup.traverse((child) => {
-          if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) child.geometry.dispose()
+          if (child instanceof THREE.Mesh || child instanceof THREE.Line) child.geometry.dispose()
         })
       }
       this.ghostGroup.clear()
@@ -1356,15 +1474,18 @@ export class EditorScene {
   }
 
   private publishHint() {
+    if (this.state.tool !== 'select') this.invalidate()
     useRuntime.getState().setHint(this.baseHint, this.snapLabel, this.invalidReason)
   }
 
   private setHover(nullOrBox: THREE.Box3 | null, color = '#bdbdbd') {
     if (!nullOrBox || nullOrBox.isEmpty()) {
-      this.hoverBox.visible = false
+      this.clearHover()
       return
     }
-    this.hoverBox.box.copy(nullOrBox).expandByScalar(0.025)
+    nullOrBox = nullOrBox.clone().expandByScalar(0.025)
+    if (!this.hoverBox.visible || !this.hoverBox.box.equals(nullOrBox)) this.invalidate()
+    this.hoverBox.box.copy(nullOrBox)
     ;(this.hoverBox.material as THREE.LineBasicMaterial).color.set(color)
     this.hoverBox.updateMatrixWorld(true)
     this.hoverBox.visible = true
@@ -1388,26 +1509,33 @@ export class EditorScene {
     switch (s.tool) {
       case 'select':
         this.baseHint = !selected
-          ? '左键选择构件 · Alt+左键平移 · Alt+右键旋转视角 · WASD 移动 · 滚轮缩放'
+          ? s.settings.planMode
+            ? '左键选择构件 · 中键平移 · 滚轮围绕光标缩放'
+            : '左键选择构件 · Alt+左键平移 · Alt+右键旋转视角 · WASD 移动 · 滚轮缩放'
           : selected.kind === 'wall'
-            ? '拖动金色端点调整墙体 · Delete 删除 · 双击聚焦'
+            ? '拖动端点调整墙体 · 单击平面标注修改长度 · 双击聚焦'
             : selected.kind === 'path'
-              ? '拖动金色控制点重塑曲线 · Delete 删除 · 双击聚焦'
+              ? '拖动控制点重塑曲线 · Delete 删除 · 双击聚焦'
               : selected.kind === 'opening'
-                ? '在右侧调整洞口位置与尺寸 · Delete 删除'
-                : '拖动坐标轴移动 · R 旋转 · F 聚焦 · Delete 删除'
+                ? '单击平面标注调整洞口宽度或边距 · Delete 删除'
+                : s.settings.planMode && s.settings.showDimensions && (selected.kind === 'slab' || selected.kind === 'object')
+                  ? '单击白色标注修改局部宽度或进深 · R 旋转 · F 聚焦'
+                  : '拖动坐标轴移动 · R 旋转 · F 聚焦 · Delete 删除'
         break
       case 'erase':
         this.baseHint = '点击构件将其删除 · 删除墙体时门窗会一并移除'
         break
+      case 'measure':
+        this.baseHint = (this.measurement || this.spatialMeasure) && !this.measured ? '单击确定终点 · 右键取消' : '单击开始测量 · 右键清除'
+        break
       case 'plan':
-        this.baseHint = this.planDrag
+        this.baseHint = s.toolOptions.plan.fixedSize ? '单击定位房间左上角 · Esc 退出平面模式' : this.planDrag
           ? '拖动确定房间大小 · 松开自动生成墙体/楼板/门窗 · Esc 取消'
           : '按住左键拖出房间范围 · 自动生成墙体、楼板、门窗与可选屋顶'
         break
       case 'wall':
         this.baseHint = this.wallDraft
-          ? '点击继续绘制 · 点击起点闭合 · Backspace 撤回 · 右键 / Enter 完成'
+          ? '输入墙长或长度<角度，按 Enter 确定 · Shift 取消吸附 · 右键结束'
           : '点击地面确定墙体起点 · 靠近已有墙端点会自动吸附'
         break
       case 'slab':
@@ -1446,13 +1574,54 @@ export class EditorScene {
     this.applyCursor()
   }
 
+  private needsResize = true
+  private pixelCap = 1.15
+
   private resize() {
     const width = this.container.clientWidth
     const height = this.container.clientHeight
     if (width === 0 || height === 0) return
-    this.renderer.setSize(width, height, false)
-    this.camera.aspect = width / height
-    this.camera.updateProjectionMatrix()
+    this.needsResize = false
+    // Oversample fine linework on standard-density monitors in high quality.
+    // Limit the extra samples on large canvases without reducing native DPI.
+    const fine = this.refined || (this.effectiveQuality === 'high' && (this.planActive || usesDepthPass(this.state.settings.visualStyle)))
+    const supersample = fine ? Math.min(1.6, Math.sqrt(3200000/(width*height))) : 1
+    const ratio = Math.min(Math.max(window.devicePixelRatio || 1,supersample), this.refined ? 2 : this.pixelCap)
+    const size = this.renderer.getSize(new THREE.Vector2())
+    if (width !== size.x || height !== size.y || this.renderer.getPixelRatio() !== ratio) {
+      this.renderer.setDrawingBufferSize(width, height, ratio)
+    }
+    if (width !== size.x || height !== size.y || this.camera.aspect !== width / height) {
+      this.camera.aspect = width / height
+      this.camera.updateProjectionMatrix()
+      this.rig.resize()
+    }
+  }
+
+  private readonly linework = new Linework()
+
+  private renderViewport() {
+    const { visualStyle, lineWeight } = this.state.settings
+    const samples = this.refined || this.effectiveQuality === 'high' ? 4 : this.effectiveQuality === 'low' ? 0 : 2
+    const weight = Math.min(2, lineWeight * Math.sqrt(this.renderer.getPixelRatio()))
+    const camera = this.rig.activeCamera
+    const previousPlanes = this.renderer.clippingPlanes
+    try {
+      if (this.cutting) this.renderer.clippingPlanes = this.section.planes
+      this.linework.render(this.renderer, this.scene, camera, this.rig.planLock ? 'plan' : visualStyle, weight, samples)
+    } finally {
+      this.renderer.clippingPlanes = previousPlanes
+    }
+    if (!this.guides.children.some(child => child.visible && (!(child instanceof THREE.Group) || child.children.length))) return
+    const clear = this.renderer.autoClear, reset = this.renderer.info.autoReset
+    try {
+      this.renderer.autoClear = false
+      this.renderer.info.autoReset = false
+      this.renderer.render(this.guides, camera)
+    } finally {
+      this.renderer.autoClear = clear
+      this.renderer.info.autoReset = reset
+    }
   }
 
   private animate = () => {
@@ -1464,8 +1633,28 @@ export class EditorScene {
     this.lastFrameTime = now
     const elapsed = now / 1000
     this.rig.update(dt)
+    this.syncProjection()
+    if (this.lastAzimuth !== this.rig.azimuth) {
+      this.lastAzimuth = this.rig.azimuth
+      this.container.style.setProperty('--north', this.rig.azimuth + 'rad')
+    }
+    // For automatic line drawings use the interactive resolution during motion,
+    // then resolve one fine frame. Reuse that buffer until the next edit. This
+    // also prevents idle time from being measured as a slow interaction.
+    const { quality, visualStyle } = this.state.settings
+    const automatic = quality === 'auto' && (this.planActive || usesDepthPass(visualStyle))
+    const cameraMoved = this.rig.revision !== this.renderedCamera
+    if (cameraMoved || this.transformControls.dragging || (this.redraw && this.state.tool !== 'select')) {
+      this.lastMotion = now
+    }
+    const refine = automatic && now - this.lastMotion >= 420
+    if (refine !== this.refined) {
+      this.refined = refine
+      this.needsResize = true
+    }
+    if (refine && !this.redraw && !this.shadowDirty && !this.needsResize) return
     this.updateInteriorCutaway()
-    if (now - this.lastLodAt > 250) {
+    if (refine || now - this.lastLodAt > 250) {
       this.lastLodAt = now
       this.updateObjectLod()
     }
@@ -1474,41 +1663,73 @@ export class EditorScene {
       this.env.update(this.rig.target)
       this.shadowDirty = true
     }
-    tickWater(elapsed)
-    if (this.shadowDirty) {
-      this.renderer.shadowMap.needsUpdate = true
-      this.shadowDirty = false
+    if (!refine) {
+      this.fpsFrames++
+      this.fpsElapsed += rawDt
     }
-    this.renderer.render(this.scene, this.camera)
-    this.handleGroup.children.forEach((child) => {
-      if (child instanceof THREE.Mesh && child.userData.handle) child.scale.setScalar(this.handleScale())
-    })
-    this.fpsFrames++
-    this.fpsElapsed += rawDt
-    if (this.fpsElapsed >= 0.5) {
+    if (this.fpsElapsed >= 0.5 || refine) {
       const info = this.renderer.info.render
-      const fps = Math.round(this.fpsFrames / this.fpsElapsed)
-      this.updateAutoQuality(fps, now)
+      const fps = this.fpsElapsed > 0 ? Math.round(this.fpsFrames / this.fpsElapsed) : useRuntime.getState().perf.fps
+      if (!refine) this.updateAutoQuality(fps, now)
       useRuntime.getState().setPerf({
         fps,
         drawCalls: info.calls,
         triangles: info.triangles,
         objects: this.state.doc.entityOrder.length,
-        quality: this.effectiveQuality,
+        quality: refine ? 'high' : this.effectiveQuality,
       })
       this.fpsFrames = 0
       this.fpsElapsed = 0
+    }
+    // Changing the drawing buffer clears it. Resize only immediately before rendering.
+    if (this.needsResize) this.resize()
+    tickWater(elapsed)
+    if (this.shadowDirty) {
+      this.renderer.shadowMap.needsUpdate = true
+      this.shadowDirty = false
+    }
+    this.handleGroup.children.forEach((child) => {
+      if (child instanceof THREE.Mesh && child.userData.handle) child.scale.setScalar(this.handleScale())
+    })
+    if (this.snapMarker.visible && this.state.tool === 'measure' && !this.planActive) {
+      this.snapMarker.quaternion.copy(this.camera.quaternion)
+      this.snapMarker.rotateX(Math.PI / 2)
+      const depth = this.rig.parallel ? this.rig.distance : -this.snapMarker.position.clone().applyMatrix4(this.camera.matrixWorldInverse).z
+      this.snapMarker.scale.setScalar(42 * this.rig.metresPerPixel * Math.max(0, depth) / this.rig.distance)
+    }
+    this.renderViewport()
+    this.renderedCamera = this.rig.revision
+    this.redraw = false
+    if (this.planActive) this.drawPlan()
+    else if (this.spatialMeasure) this.drawing.drawSpatial(this.rig, this.spatialMeasure, this.state.settings.lengthUnit)
+    else this.drawing.canvas.hidden = true
+  }
+
+  private drawPlan(clean = false) {
+    const pos = this.snapMarker.position
+    const planDimensions = this.drawing.draw(this.state, this.rig, {
+      clean,
+      start: !clean && this.hasPointer ? this.wallDraft?.points.at(-1) : undefined,
+      end: this.wallTarget ?? undefined,
+      rectangle: clean ? null : this.slabDrag ?? this.planDrag ?? this.fixedRoom,
+      measurement: clean ? null : this.measurement,
+      opening: clean ? null : this.openingPreview,
+      snap: !clean && this.snapMarker.visible ? [pos.x, pos.z] : undefined,
+      invalid: Boolean(this.invalidReason),
+    })
+    if (planDimensions && (planDimensions.length || useRuntime.getState().planDimensions.length)) {
+      useRuntime.setState({ planDimensions })
     }
   }
 
   private updateInteriorCutaway() {
     const session = this.state.buildingSession
-    if (!session || session.mode !== 'interior') return
+    if (!session || session.mode !== 'interior' || this.rig.planLock || this.cutting) return
     const active = this.state.doc.activeLevelId
     const cx = session.center[0]
     const cz = session.center[1]
-    const dx = this.camera.position.x - cx
-    const dz = this.camera.position.z - cz
+    const dx = this.rig.activeCamera.position.x - cx
+    const dz = this.rig.activeCamera.position.z - cz
     for (const view of this.viewMap.values()) {
       if (view.entity.kind !== 'wall' || !session.shellWallIds.includes(view.entity.id)) continue
       if (view.entity.levelId !== active) {
@@ -1526,42 +1747,153 @@ export class EditorScene {
     const box = new THREE.Box3()
     let found = false
     for (const id of ids) {
-      const view = this.viewMap.get(id)
-      if (!view || !view.group.visible) continue
-      view.group.updateWorldMatrix(true, true)
-      box.expandByObject(view.group)
+      const entity = this.state.doc.entities[id]
+      if (!entity || !this.isEntityVisible(entity)) continue
+      const bounds = this.entityBox(entity)
+      if (!bounds) continue
+      box.union(bounds)
       found = true
     }
     if (found && !box.isEmpty()) this.rig.focusBox(box)
+  }
+
+  getProjectView(): ViewState {
+    // Section planes are transient. Reopen at the last uncut camera so a roof
+    // cannot obscure what the user was inspecting when they saved the file.
+    return (this.state.settings.sectionHeight !== null ? this.sectionView : undefined) ?? this.planSavedView ?? this.rig.getView()
   }
 
   getView(): ViewState {
     return this.rig.getView()
   }
 
+  private syncProjection() {
+    // The plan camera and model camera have different picking and gizmo matrices.
+    if (this.transformControls.camera !== this.rig.activeCamera) this.transformControls.camera = this.rig.activeCamera
+    const projection = this.rig.projection
+    if (useRuntime.getState().projection !== projection) {
+      useRuntime.setState({ projection })
+      this.applyVisibility()
+      this.refreshSelection()
+      this.markShadowDirty()
+    }
+  }
+
+  setProjection(projection: Projection) {
+    if (this.planActive) return
+    const view = this.rig.getView()
+    if (this.state.tool !== 'measure') this.cancelDrafts()
+    this.clearHover()
+    if (projection === 'perspective' || projection === 'parallel') {
+      if (this.rig.projection in ELEVATIONS) {
+        view.azimuth += Math.PI / 4
+        view.polar = Math.acos(1 / Math.sqrt(3))
+      }
+      this.setView({ ...view, parallel: projection === 'parallel' })
+      return
+    }
+    const box = new THREE.Box3()
+    for (const {entity, group} of this.viewMap.values()) {
+      if (entity.kind !== 'wall' && entity.kind !== 'roof' && entity.kind !== 'slab' && entity.kind !== 'building') continue
+      if (this.isEntityVisible(entity)) box.expandByObject(group)
+    }
+    if (!box.isEmpty()) {
+      const size = box.getSize(new THREE.Vector3())
+      const width = projection === 'south' || projection === 'north' ? size.x : size.z
+      const span = Math.max(width / this.camera.aspect, size.y, 0.5)
+      view.target = box.getCenter(new THREE.Vector3()).toArray()
+      view.distance = span * 0.565 / Math.tan(this.camera.fov * Math.PI / 360)
+    }
+    this.setView({ ...view, parallel: true, azimuth: ELEVATIONS[projection], polar: Math.PI / 2 })
+  }
+
   setView(view: ViewState) {
     this.rig.setView(view)
+    this.syncProjection()
+    this.markShadowDirty()
     this.env.update(this.rig.target)
     this.shadowTarget.copy(this.rig.target)
+  }
+
+  private previousDetailView?: ViewState
+
+  showInterior(id: string) {
+    const item = this.state.doc.entities[id]
+    if (this.planActive || item?.kind !== 'object' || item.levelId !== this.state.doc.activeLevelId) return
+    const view = interiorViews.find(p => p.model === item.modelId)
+    if (!view) return
+    const current = useRuntime.getState().interiorId
+    if (!current || !this.state.doc.entities[current] || !this.previousDetailView) this.previousDetailView = this.getView()
+    useRuntime.setState({interiorId:id})
+    const {x, z, rot} = item
+    const c = Math.cos(rot), s = Math.sin(rot)
+    const [sx, sy, sz] = objectScale(item)
+    const [dx,dy,dz] = view.target
+    this.setView({
+      target: [x + c*dx*sx + s*dz*sz, this.activeElevation() + (item.offsetY ?? 0) + dy*sy, z - s*dx*sx + c*dz*sz],
+      distance: view.distance * Math.min(1.446, Math.max(1, 1.61 / this.camera.aspect)) * Math.max(sx, sy, sz),
+      azimuth: rot + view.azimuth, polar: view.polar,
+    })
+  }
+
+  restoreOverview() {
+    if (this.previousDetailView) this.setView(this.previousDetailView)
+    this.previousDetailView = undefined
+    useRuntime.setState({interiorId:undefined})
   }
 
   focusSelection() {
     const entity = this.selectedEntity()
     if (!entity) return
-    const view = this.viewMap.get(entity.id)
-    if (!view) return
-    const box = this.selectionBoxFor(entity, view)
+    const box = this.entityBox(entity)
     if (box && !box.isEmpty()) this.rig.focusBox(box)
   }
 
   topView() {
-    this.rig.azimuth = 0
-    this.rig.polar = 0.2
-    this.rig.distance = clamp(this.rig.distance * 1.08, 4, 160)
-    this.rig.apply()
-    this.env.update(this.rig.target)
-    this.shadowTarget.copy(this.rig.target)
-    this.markShadowDirty()
+    if (this.planActive) {
+      this.rig.setView(this.planViewForActiveLevel())
+      return
+    }
+    this.setView({ ...this.getView(), parallel: true, azimuth: 0, polar: 0 })
+  }
+
+  toggleSection() {
+    if (this.planActive) return
+    this.cancelDrafts()
+    this.clearHover()
+    if (this.cutting) {
+      useEditor.getState().patchSettings({sectionHeight:null})
+      return
+    }
+    this.sectionView = this.getView()
+    this.sectionLevel = this.state.doc.activeLevelId
+    const selected = this.selectedEntity()
+    if (selected && (selected.kind === 'roof' || siteEntity(selected) || (selected.kind === 'object' && (selected.offsetY ?? 0) >= 1.2) ||
+        this.entityLevelId(selected) !== this.state.doc.activeLevelId)) {
+      useEditor.getState().select(null)
+    }
+    useEditor.getState().setTool('select')
+    useEditor.getState().patchSettings({sectionHeight:1.2})
+    this.isometricView()
+  }
+
+  isometricView() {
+    if (this.planActive) return
+    const box = new THREE.Box3()
+    for (const {entity, group} of this.viewMap.values()) {
+      if (entity.kind === 'opening' || siteEntity(entity) || !this.isEntityVisible(entity)) continue
+      box.expandByObject(group)
+    }
+    const view = this.getView()
+    if (this.cutting && !box.isEmpty()) box.max.y = Math.max(box.min.y,Math.min(box.max.y,this.section.plane.constant))
+    if (!box.isEmpty()) {
+      view.target = box.getCenter(new THREE.Vector3()).toArray()
+      const size = box.getSize(new THREE.Vector3())
+      const spanX = (size.x + size.z) / Math.SQRT2
+      const spanY = (size.x + size.z + 2 * size.y) / Math.sqrt(6)
+      view.distance = Math.max(spanX / this.camera.aspect, spanY) * 0.55 / Math.tan(this.camera.fov * Math.PI / 360)
+    }
+    this.setView({ ...view, parallel: true, azimuth: Math.PI / 4, polar: Math.acos(1/Math.sqrt(3)) })
   }
 
   focusAll() {
@@ -1579,10 +1911,9 @@ export class EditorScene {
   }
 
   getEntityBounds(id: string): SceneBounds | null {
-    const view = this.viewMap.get(id)
-    if (!view) return null
-    view.group.updateWorldMatrix(true, true)
-    const box = new THREE.Box3().setFromObject(view.group)
+    const entity = this.state.doc.entities[id]
+    const box = entity && this.entityBox(entity)
+    if (!box) return null
     if (box.isEmpty()) return null
     return boundsPayload(box)
   }
@@ -1597,16 +1928,35 @@ export class EditorScene {
     return boundsPayload(box)
   }
 
+  getRenderAspect() {
+    if (this.needsResize) this.resize()
+    const projection = this.rig.activeCamera.projectionMatrix.elements
+    return projection[5] / projection[0]
+  }
+
+  prepareRender(options: RenderOptions) {
+    if (this.planActive || this.cutting) throw new Error('请返回未剖切的三维视图再渲染。')
+    if (this.needsResize) this.resize()
+    this.updateInteriorCutaway()
+    // Include distant objects culled only to maintain interactive frame rate.
+    const groups = [...this.viewMap.values()]
+      .filter(({group,entity}) => this.isEntityVisible(entity) && (group.visible || this.lodHidden.has(entity.id)))
+      .map(view => view.group)
+    return cyclesPacket(this.rig.activeCamera,groups,this.env.ground.visible,options,this.rig.target)
+  }
+
   getCameraPosition(): [number, number, number] {
-    return [this.camera.position.x, this.camera.position.y, this.camera.position.z]
+    return this.rig.activeCamera.position.toArray()
   }
 
   capture(options: SceneCaptureOptions = {}): SceneCaptureResult {
+    if (this.needsResize) this.resize()
     const originalView = this.rig.getView()
     const originalTarget = this.rig.target.clone()
     const originalPosition = this.camera.position.clone()
     const originalQuaternion = this.camera.quaternion.clone()
     const originalFov = this.camera.fov
+    const originalNear = this.camera.near
     const decorations = [
       this.selectionBox,
       this.hoverBox,
@@ -1615,48 +1965,75 @@ export class EditorScene {
       this.handleGroup,
       this.draftGroup,
       this.transformControls.getHelper(),
-      this.planGrid,
     ]
     const visibility = decorations.map((object) => object.visible)
+    const planCapture = this.planActive && !options.view && !options.eye
     try {
+      if (!planCapture) this.rig.planLock = false
       if (options.view) {
         this.rig.setView(options.view)
         this.env.update(this.rig.target)
         this.shadowTarget.copy(this.rig.target)
       } else if (options.eye) {
+        this.rig.parallel = false
         this.camera.position.set(options.eye[0], options.eye[1], options.eye[2])
         const target = options.target
           ? new THREE.Vector3(options.target[0], options.target[1], options.target[2])
           : originalTarget.clone()
+        this.camera.near = clamp(this.camera.position.distanceTo(target) * 0.012, 0.003, 0.45)
+        this.camera.updateProjectionMatrix()
         this.camera.lookAt(target)
         this.camera.updateMatrixWorld()
         this.env.update(target)
         this.shadowTarget.copy(target)
       }
-      if (typeof options.fov === 'number' && Number.isFinite(options.fov)) {
+      if (!planCapture && typeof options.fov === 'number' && Number.isFinite(options.fov)) {
         this.camera.fov = clamp(options.fov, 24, 90)
         this.camera.updateProjectionMatrix()
+        if (this.rig.parallel) this.rig.apply()
       }
+      if (options.view || options.eye) this.applyVisibility(false)
       this.updateInteriorCutaway()
       if (options.clean) {
         for (const object of decorations) object.visible = false
       }
       this.renderer.shadowMap.needsUpdate = true
-      this.renderer.render(this.scene, this.camera)
-      return readCanvas(this.canvas, options)
+      this.renderViewport()
+      const eye = this.getCameraPosition()
+      const target = options.eye && !options.view && options.target ? options.target : this.rig.getView().target
+      const measure = !options.clean && !options.view && !options.eye && this.spatialMeasure
+      if (planCapture || measure) {
+        if (planCapture) this.drawPlan(options.clean)
+        else if (measure) this.drawing.drawSpatial(this.rig, measure, this.state.settings.lengthUnit)
+        const composite = document.createElement('canvas')
+        composite.width = this.drawing.canvas.width
+        composite.height = this.drawing.canvas.height
+        const ctx = composite.getContext('2d')!
+        ctx.drawImage(this.canvas, 0, 0, composite.width, composite.height)
+        ctx.drawImage(this.drawing.canvas, 0, 0)
+        return { ...readCanvas(composite, options), eye, target }
+      }
+      return { ...readCanvas(this.canvas, options), eye, target }
     } finally {
       for (let index = 0; index < decorations.length; index++) {
         decorations[index].visible = visibility[index]
       }
+      this.rig.planLock = this.planActive
+      this.camera.fov = originalFov
+      this.camera.near = originalNear
       this.rig.setView(originalView)
       this.camera.position.copy(originalPosition)
       this.camera.quaternion.copy(originalQuaternion)
-      this.camera.fov = originalFov
       this.camera.updateProjectionMatrix()
       this.camera.updateMatrixWorld()
       this.env.update(originalTarget)
       this.shadowTarget.copy(originalTarget)
       this.shadowDirty = true
+      // A temporary capture must be followed by a redraw of the live view,
+      // without mistaking the restored camera for an interactive orbit.
+      this.invalidate()
+      this.renderedCamera = this.rig.revision
+      if (options.view || options.eye) this.applyVisibility(false)
       this.updateInteriorCutaway()
     }
   }
@@ -1670,12 +2047,28 @@ export class EditorScene {
     this.transformControls.dispose()
     this.clearGhost()
     for (const id of [...this.viewMap.keys()]) this.removeView(id)
+    this.cancelTransformCommit()
+    window.cancelAnimationFrame(this.pointerMoveFrame)
+    this.selectionBox.dispose()
+    this.hoverBox.dispose()
+    this.snapMarker.children.forEach(child => { if (child instanceof THREE.Mesh) child.geometry.dispose() })
+    this.section.dispose()
+    this.shadowGround.dispose()
+    this.planFloor.dispose()
+    this.planGround.dispose()
+    this.clearDraftGroup()
+    this.clearHandleGroup()
+    this.linework.dispose()
     this.renderer.dispose()
+    useRuntime.setState({ planDimensions: [], interiorId:undefined, transformAxis:undefined })
+    this.drawing.canvas.remove()
     this.canvas.remove()
     window.removeEventListener('keydown', this.onKeyDown)
+    this.canvas.removeEventListener('webglcontextrestored', this.invalidate)
     this.canvas.removeEventListener('pointerdown', this.onPointerDown)
     this.canvas.removeEventListener('pointermove', this.onPointerMove)
     this.canvas.removeEventListener('pointerup', this.onPointerUp)
+    this.canvas.removeEventListener('pointercancel', this.onPointerCancel)
     this.canvas.removeEventListener('pointerleave', this.onPointerLeave)
     this.canvas.removeEventListener('dblclick', this.onDoubleClick)
   }
@@ -1690,7 +2083,8 @@ export class EditorScene {
 
   private groundPointAt(clientX: number, clientY: number): THREE.Vector3 | null {
     this.updatePointer({ clientX, clientY } as MouseEvent)
-    this.raycaster.setFromCamera(this.pointer, this.camera)
+    this.raycaster.setFromCamera(this.pointer, this.rig.activeCamera)
+    if (Math.abs(this.raycaster.ray.direction.y) < 1e-8) return null
     const elevation = this.activeElevation()
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -elevation)
     const out = new THREE.Vector3()
@@ -1744,18 +2138,34 @@ export class EditorScene {
     for (const entity of this.allEntities()) {
       if (entity.kind !== 'opening' || entity.wallId !== wall.id) continue
       if (x < entity.offset - entity.width / 2 - 0.02 || x > entity.offset + entity.width / 2 + 0.02) continue
-      if (y < entity.sill - 0.02 || y > entity.sill + entity.height + 0.02) continue
+      if (!this.planActive && (y < entity.sill - 0.02 || y > entity.sill + entity.height + 0.02)) continue
       return entity
     }
     return null
   }
 
+  private visibleHits(roots: THREE.Object3D[]) {
+    if (this.cutting) roots.push(this.section)
+    // Raycaster ignores renderer clipping planes and material visibility.
+    const hits = this.raycaster.intersectObjects(roots,true)
+    return hits.filter(hit => hit.object.visible && (!this.cutting || hit.point.y <= this.section.plane.constant + 1e-7))
+  }
+
   private pickEntityAt(clientX: number, clientY: number): { entity: Entity; group: THREE.Group; point: THREE.Vector3 } | null {
     this.updatePointer({ clientX, clientY } as MouseEvent)
-    this.raycaster.setFromCamera(this.pointer, this.camera)
-    const roots = [...this.viewMap.values()].filter((view) => view.group.visible).map((view) => view.group)
+    this.raycaster.setFromCamera(this.pointer, this.rig.activeCamera)
+    if (this.planActive) {
+      const wall = this.pickWallAt(clientX, clientY)
+      if (wall && wall.point.distanceTo(wall.group.localToWorld(new THREE.Vector3(wall.offset, 0, 0))) <=
+        wall.wall.thickness / 2 + this.rig.metresPerPixel * 3) {
+        return { entity: this.openingAtLocal(wall.wall, wall.offset, 0) ?? wall.wall, group: wall.group, point: wall.point }
+      }
+    }
+    const roots = [...this.viewMap.values()]
+      .filter((view) => view.group.visible && !(this.planActive && view.entity.kind === 'wall'))
+      .map((view) => view.group)
     if (roots.length === 0) return null
-    const hits = this.raycaster.intersectObjects(roots, true)
+    const hits = this.visibleHits(roots)
     for (const hit of hits) {
       const id = this.climbToEntity(hit.object)
       if (!id) continue
@@ -1763,7 +2173,7 @@ export class EditorScene {
       if (!entity) continue
       const view = this.viewMap.get(id)
       if (!view) continue
-      if (entity.kind === 'wall') {
+      if (entity.kind === 'wall' && hit.object.parent !== this.section) {
         const local = view.group.worldToLocal(hit.point.clone())
         const opening = this.openingAtLocal(entity, local.x, local.y)
         if (opening) {
@@ -1777,7 +2187,15 @@ export class EditorScene {
 
   private pickWallAt(clientX: number, clientY: number): WallRayHit | null {
     this.updatePointer({ clientX, clientY } as MouseEvent)
-    this.raycaster.setFromCamera(this.pointer, this.camera)
+    this.raycaster.setFromCamera(this.pointer, this.rig.activeCamera)
+    if (this.planActive) {
+      const ground = this.groundPointAt(clientX, clientY)
+      if (!ground) return null
+      const hit = nearestPointOnWalls(ground.x, ground.z, this.wallsOnActiveLevel(), Math.max(0.3, this.snapRadius))
+      if (!hit || hit.wall.kind !== 'wall' || hit.distance > Math.max(this.snapRadius, hit.wall.thickness / 2)) return null
+      const group = this.viewMap.get(hit.wall.id)?.group
+      return group ? { wall: hit.wall, group, offset: hit.offset, localY: 0, point: ground } : null
+    }
     const roots: THREE.Group[] = []
     for (const view of this.viewMap.values()) {
       if (view.entity.kind === 'wall' && view.group.visible && view.entity.levelId === this.state.doc.activeLevelId) {
@@ -1785,7 +2203,7 @@ export class EditorScene {
       }
     }
     if (roots.length === 0) return null
-    const hits = this.raycaster.intersectObjects(roots, true)
+    const hits = this.visibleHits(roots)
     for (const hit of hits) {
       const id = this.climbToEntity(hit.object)
       if (!id) continue
@@ -1801,7 +2219,7 @@ export class EditorScene {
 
   private pickHandle(clientX: number, clientY: number): HandleRef | null {
     this.updatePointer({ clientX, clientY } as MouseEvent)
-    this.raycaster.setFromCamera(this.pointer, this.camera)
+    this.raycaster.setFromCamera(this.pointer, this.rig.activeCamera)
     const hits = this.raycaster.intersectObjects(this.handleGroup.children, true)
     for (const hit of hits) {
       if (hit.object.userData.handle) {
@@ -1827,7 +2245,16 @@ export class EditorScene {
   }
 
   private clearHover() {
+    if (this.hoverBox.visible) this.invalidate()
     this.hoverBox.visible = false
+  }
+
+  private get gridStep() {
+    return this.state.settings.gridStepMm / 1000
+  }
+
+  private get snapRadius() {
+    return clamp(this.rig.metresPerPixel * 12, 0.001, 0.65)
   }
 
   private snapToWallEndpoints(
@@ -1839,7 +2266,7 @@ export class EditorScene {
       if (excludeWallIds?.has(wall.id)) continue
       for (const endpoint of [wall.a, wall.b]) {
         const d = dist2(raw, endpoint)
-        if (d < 0.82 && (!best || d < best.distance)) {
+        if (d < this.snapRadius && (!best || d < best.distance)) {
           best = { point: [endpoint[0], endpoint[1]], label: '吸附到墙体端点', distance: d }
         }
       }
@@ -1855,60 +2282,51 @@ export class EditorScene {
     for (const wall of this.wallsOnActiveLevel()) {
       if (excludeWallIds?.has(wall.id)) continue
       const projected = projectPointOnSegment(raw, wall.a, wall.b)
-      if (projected.distance > 0.38 || projected.t < 0.03 || projected.t > 0.97) continue
+      if (projected.distance > this.snapRadius * 0.75 || projected.t <= 0 || projected.t >= 1) continue
       if (!best || projected.distance < best.distance) {
-        best = { point: projected.point, label: '吸附到墙面', distance: projected.distance }
+        const length = dist2(wall.a, wall.b)
+        const offset = projected.t * length
+        const middle = Math.abs(offset - length / 2) < this.snapRadius * 0.65
+        const along = middle ? length / 2 : clamp(snapValue(offset, this.state.settings.gridSnap ? this.gridStep : 0.001), 0, length)
+        const point = endPoint(wall.a, along, wallAngle(wall.a, wall.b))
+        best = { point, label: middle ? '墙体中点' : '墙体轴线', distance: projected.distance }
       }
     }
     return best ? { point: best.point, label: best.label } : null
   }
 
   private computeWallPoint(raw: Vec2): { point: Vec2; label: string } {
-    let point: Vec2 = [raw[0], raw[1]]
-    let label = ''
-    const excluded = this.wallDraft?.createdIds
-    const endpointSnap = this.snapToWallEndpoints(raw, excluded)
-    if (endpointSnap) {
-      point = endpointSnap.point
-      label = endpointSnap.label
-    }
-    if (this.wallDraft && this.wallDraft.points.length >= 2) {
-      const first = this.wallDraft.points[0]
-      const d = dist2(raw, first)
-      if (d < 0.9 && (!label || d < 0.6)) {
-        point = [first[0], first[1]]
-        label = '闭合到起点'
+    const last = this.wallDraft?.points.at(-1)
+    if (!this.shiftDown) {
+      const first = this.wallDraft?.points[0]
+      if (first && this.wallDraft!.points.length >= 3 && dist2(raw, first) < this.snapRadius) {
+        return { point: first, label: '闭合到起点' }
       }
+      const endpoint = this.snapToWallEndpoints(raw, this.wallDraft?.createdIds)
+      if (endpoint) return endpoint
+      const segment = this.snapToWallSegments(raw, this.wallDraft?.createdIds)
+      if (segment) return segment
     }
-    if (!label) {
-      const segmentSnap = this.snapToWallSegments(raw, excluded)
-      if (segmentSnap) {
-        point = segmentSnap.point
-        label = segmentSnap.label
-      }
-    }
-    if (!label && this.wallDraft && this.wallDraft.points.length > 0 && this.state.settings.angleSnap && !this.shiftDown) {
-      const last = this.wallDraft.points[this.wallDraft.points.length - 1]
-      const candidate = snapAngle(last, raw, 15, 5.5)
-      if (Math.hypot(candidate[0] - raw[0], candidate[1] - raw[1]) > 1e-4) {
-        point = candidate
-        label = '角度吸附 15°'
-      }
-    }
-    if (!label && this.state.settings.gridSnap && !this.shiftDown) {
-      point = [snapValue(point[0], 0.1), snapValue(point[1], 0.1)]
-      label = '网格对齐'
-    }
-    return { point, label }
+    return draftPoint(raw, last, this.state.settings, this.shiftDown)
   }
 
   private computeWallHandlePoint(raw: Vec2, wallId: string): { point: Vec2; label: string } {
-    const endpointSnap = this.snapToWallEndpoints(raw, new Set([wallId]))
-    if (endpointSnap) return endpointSnap
-    if (this.state.settings.gridSnap && !this.shiftDown) {
-      return { point: [snapValue(raw[0], 0.1), snapValue(raw[1], 0.1)], label: '网格对齐' }
+    if (!this.shiftDown) {
+      const excluded = new Set([wallId])
+      const drag = this.handleDrag?.ref
+      const original = this.dragStart?.doc ?? this.state.doc
+      const wall = original.entities[wallId]
+      if (this.state.settings.joinWallEnds && drag?.end && wall.kind === 'wall') {
+        const joint = wall[drag.end]
+        for (const e of Object.values(original.entities)) {
+          if (e.kind !== 'wall' || e.levelId !== wall.levelId) continue
+          if (dist2(joint, e.a) <= 0.001 || dist2(joint, e.b) <= 0.001) excluded.add(e.id)
+        }
+      }
+      const snap = this.snapToWallEndpoints(raw, excluded) ?? this.snapToWallSegments(raw, excluded)
+      if (snap) return snap
     }
-    return { point: [raw[0], raw[1]], label: '' }
+    return draftPoint(raw, undefined, this.state.settings, this.shiftDown)
   }
 
   private pathRadius(type: string) {
@@ -1928,7 +2346,7 @@ export class EditorScene {
     type: string,
     excludeId?: string,
   ): { point: Vec2; label: string } {
-    const radius = this.pathRadius(type)
+    const radius = this.shiftDown ? 0 : Math.min(this.pathRadius(type), this.snapRadius * 2)
     let point: Vec2 = [raw[0], raw[1]]
     let label = ''
     if (!excludeId && this.pathDraft && this.pathDraft.length >= 3) {
@@ -1958,19 +2376,8 @@ export class EditorScene {
         label = best.label
       }
     }
-    if (!label && this.pathDraft && this.pathDraft.length > 0 && this.state.settings.angleSnap && !this.shiftDown) {
-      const last = this.pathDraft[this.pathDraft.length - 1]
-      const candidate = snapAngle(last, raw, 15, 5.5)
-      if (Math.hypot(candidate[0] - raw[0], candidate[1] - raw[1]) > 1e-4) {
-        point = candidate
-        label = '角度吸附 15°'
-      }
-    }
-    if (!label && this.state.settings.gridSnap && !this.shiftDown) {
-      point = [snapValue(point[0], 0.5), snapValue(point[1], 0.5)]
-      label = '网格对齐'
-    }
-    return { point, label }
+    if (label) return { point, label }
+    return draftPoint(raw, this.pathDraft?.at(-1), this.state.settings, this.shiftDown)
   }
 
   private computeObjectSnap(
@@ -1993,7 +2400,7 @@ export class EditorScene {
         const nz = -dx / len
         const sideRaw = (raw[0] - hit.point[0]) * nx + (raw[1] - hit.point[1]) * nz
         const side = sideRaw >= 0 ? 1 : -1
-        const gap = (model.footprint[1] / 2) * 1 + 0.035
+        const gap = model.footprint[1] / 2 + wall.thickness / 2 + 0.025
         x = hit.point[0] + nx * side * gap
         z = hit.point[1] + nz * side * gap
         rot = Math.atan2(nx * side, nz * side)
@@ -2001,14 +2408,41 @@ export class EditorScene {
       }
     }
     if (!label && this.state.settings.gridSnap && !this.shiftDown) {
-      x = snapValue(x, 0.25)
-      z = snapValue(z, 0.25)
+      x = snapValue(x, this.gridStep)
+      z = snapValue(z, this.gridStep)
       label = '网格对齐'
     }
-    return { x: round3(x), z: round3(z), rot: round3(rot), label }
+    return { x: round3(x), z: round3(z), rot, label }
   }
 
-  private validateObject(model: ModelDef, x: number, z: number, rot: number, levelId: string, ignoreId?: string) {
+  private worktopPoint(clientX: number, clientY: number, model: ModelDef) {
+    if (this.planActive || this.shiftDown || model.wallAlign || Math.max(...model.footprint) > 0.95) return
+    const hit = this.pickEntityAt(clientX, clientY)
+    if (hit?.entity.kind !== 'object' || hit.entity.levelId !== this.state.doc.activeLevelId) return
+    const e = hit.entity
+    const host = getModel(e.modelId)
+    if (!host?.worktop) return
+    const offsetY = (e.offsetY ?? 0) + host.worktop * objectScale(e)[1]
+    const top = this.activeElevation() + offsetY
+    let point = hit.point
+    if (Math.abs(point.y - top) > 0.0001) {
+      // A ray through the cut-out hits the recessed steel bowl. Keep the preview
+      // at the rim so the invalid placement is visible at the cursor.
+      if (!host.basin || point.y > top || this.raycaster.ray.direction.y >= 0) return
+      const rim = this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -top), new THREE.Vector3())
+      if (!rim) return
+      const local = hit.group.worldToLocal(rim.clone())
+      const [cx, cz, w, d] = host.basin
+      if (Math.abs(local.x - cx) > w / 2 || Math.abs(local.z - cz) > d / 2) return
+      point = rim
+    }
+    const {x,z,rot} = this.computeObjectSnap([point.x,point.z], model)
+    const support = objectOBB(e.x,e.z,e.rot,...host.footprint,e.scale,e)
+    const supported = onWorktop(support,host,objectOBB(x,z,rot,...model.footprint))
+    return {x,z,rot,offsetY,supported,label:'台面 · ' + formatLength(offsetY, this.state.settings.lengthUnit)}
+  }
+
+  private validateObject(model: ModelDef, x: number, z: number, rot: number, levelId: string, offsetY: number) {
     return checkObjectPlacement(
       model,
       x,
@@ -2018,7 +2452,7 @@ export class EditorScene {
       levelId,
       Object.values(this.state.doc.entities),
       this.footprints,
-      ignoreId,
+      undefined, {offsetY},
     )
   }
 
@@ -2086,7 +2520,7 @@ export class EditorScene {
     }
   }
 
-  private buildObjectGhost(model: ModelDef, x: number, z: number, rot: number, valid: boolean) {
+  private buildObjectGhost(model: ModelDef, x: number, z: number, rot: number, valid: boolean, offsetY: number) {
     const key = `object|${model.id}|${valid}`
     if (this.ghostKey !== key) {
       const temp: ObjectEntity = {
@@ -2105,21 +2539,22 @@ export class EditorScene {
     }
     const group = this.ghostGroup.children[0]
     if (!group) return
-    group.position.set(x, this.activeElevation(), z)
+    group.position.set(x, this.activeElevation() + offsetY, z)
     group.rotation.y = rot
   }
 
   private buildWallGhost(a: Vec2, b: Vec2, valid: boolean) {
-    const wall = this.makeWallEntity(a, b)
-    const group = buildWall(wall, [], this.activeElevation())
+    const { height, thickness } = this.state.toolOptions.wall
+    const key = ['wall', ...a, ...b, height, thickness, this.activeElevation(), valid].join('|')
+    if (this.ghostKey === key) return
+    const group = buildWall(this.makeWallEntity(a, b), [], this.activeElevation())
     applyGhost(group, valid)
-    const key = `wall|${a[0].toFixed(2)},${a[1].toFixed(2)}|${b[0].toFixed(2)},${b[1].toFixed(2)}|${valid}`
     this.setGhostRaw(group, key, true)
   }
 
   private buildPathGhost(points: Vec2[], type: string, valid: boolean, closed = false) {
     const path = this.makePathEntity(type, points, closed)
-    const key = `path|${type}|${closed}|${points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(';')}|${valid}`
+    const key = `path|${type}|${closed}|${points.map((p) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`).join(';')}|${valid}`
     if (this.ghostKey === key) return
     // Drawing a road with the full detail builder rebuilds markings/drains/trees on
     // every pointer move; a single ribbon is enough for placement feedback.
@@ -2153,17 +2588,19 @@ export class EditorScene {
   }
 
   private buildSlabGhost(rect: { x: number; z: number; w: number; d: number }, valid: boolean) {
-    const slab = this.makeSlabEntityFromRect(rect)
-    const group = buildSlab(slab, this.activeElevation())
+    const { thickness, style } = this.state.toolOptions.slab
+    const key = ['slab', rect.x, rect.z, rect.w, rect.d, thickness, style, this.activeElevation(), valid].join('|')
+    if (this.ghostKey === key) return
+    const group = buildSlab(this.makeSlabEntityFromRect(rect), this.activeElevation())
     applyGhost(group, valid)
-    const key = `slab|${rect.x.toFixed(2)}|${rect.z.toFixed(2)}|${rect.w.toFixed(2)}|${rect.d.toFixed(2)}|${valid}`
     this.setGhostRaw(group, key, true)
   }
 
   private buildRoofGhost(entity: RoofEntity, valid: boolean) {
+    const key = ['roof', entity.x, entity.z, entity.w, entity.d, entity.rot, entity.style, entity.finish, entity.pitch, entity.eaveY, valid].join('|')
+    if (this.ghostKey === key) return
     const group = buildRoof(entity)
     applyGhost(group, valid)
-    const key = `roof|${entity.x.toFixed(2)}|${entity.z.toFixed(2)}|${entity.w.toFixed(2)}|${entity.d.toFixed(2)}|${entity.rot.toFixed(3)}|${entity.style}|${entity.finish}|${valid}`
     this.setGhostRaw(group, key, true)
   }
 
@@ -2171,17 +2608,17 @@ export class EditorScene {
     const group = new THREE.Group()
     const mesh = new THREE.Mesh(
       new THREE.BoxGeometry(4.5, 0.12, 4.5),
-      new THREE.MeshBasicMaterial({ color: '#ff5a56', transparent: true, opacity: 0.22, depthWrite: false }),
+      GHOST_INVALID_MATERIAL,
     )
     mesh.position.set(x, this.activeElevation() + 0.08, z)
     group.add(mesh)
     const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(4.5, 0.15, 4.5)),
-      new THREE.LineBasicMaterial({ color: '#ff5a56', transparent: true, opacity: 0.9, depthTest: false }),
+      new THREE.EdgesGeometry(mesh.geometry),
+      PLAN_OUTLINE_INVALID,
     )
     edges.position.copy(mesh.position)
     group.add(edges)
-    const key = `invalid|${x.toFixed(1)}|${z.toFixed(1)}`
+    const key = `invalid|${x.toFixed(3)}|${z.toFixed(3)}`
     this.setGhostRaw(group, key, true)
   }
 
@@ -2197,17 +2634,12 @@ export class EditorScene {
     mesh.position.set(offset, sill + height / 2, 0)
     group.add(mesh)
     const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(width, height, depth)),
-      new THREE.LineBasicMaterial({
-        color: valid ? '#ffffff' : '#ff5a56',
-        transparent: true,
-        opacity: 0.95,
-        depthTest: false,
-      }),
+      new THREE.EdgesGeometry(mesh.geometry),
+      valid ? PLAN_OUTLINE_VALID : PLAN_OUTLINE_INVALID,
     )
     edges.position.copy(mesh.position)
     group.add(edges)
-    const key = `opening|${hit.wall.id}|${offset.toFixed(2)}|${width}|${height}|${sill}|${valid}`
+    const key = `opening|${hit.wall.id}|${offset.toFixed(3)}|${width}|${height}|${sill}|${valid}`
     this.setGhostRaw(group, key, true)
   }
 
@@ -2219,8 +2651,8 @@ export class EditorScene {
       return
     }
     const raw: Vec2 = [ground.x, ground.z]
-    const snapped = this.computeWallPoint(raw)
-    this.snapLabel = snapped.label
+    const snapped = this.wallCandidate(raw)
+    this.snapLabel = this.wallLengthText ? this.wallLengthText.replace('<', ' ∠ ') + (this.wallLengthText.includes('<') ? '°' : ' ' + this.state.settings.lengthUnit) + ' ↵' : snapped.label
     if (!this.wallDraft) {
       this.clearGhost()
       this.invalidReason = ''
@@ -2231,10 +2663,11 @@ export class EditorScene {
     }
     const last = this.wallDraft.points[this.wallDraft.points.length - 1]
     const target = snapped.point
-    if (dist2(last, target) < 0.03) {
+    this.wallTarget = target
+    if (snapped.error || dist2(last, target) < 0.03) {
       this.clearGhost()
       this.hideSnapMarker()
-      this.invalidReason = '点击其他位置继续绘制'
+      this.invalidReason = snapped.error ?? '点击其他位置继续绘制'
       this.publishHint()
       return
     }
@@ -2245,6 +2678,8 @@ export class EditorScene {
       this.state.doc.activeLevelId,
       this.allEntities(),
     )
+    const length = formatLength(dist2(last, target), this.state.settings.lengthUnit)
+    this.snapLabel = [this.wallLengthText ? this.snapLabel : length, this.wallLengthText.includes('<') ? '' : snapped.label].filter(Boolean).join(' · ')
     this.invalidReason = check.valid ? '' : check.reason
     this.showSnapMarker(target, check.valid)
     this.buildWallGhost(last, target, check.valid)
@@ -2302,17 +2737,22 @@ export class EditorScene {
       this.publishHint()
       return
     }
-    const ground = this.groundPointAt(clientX, clientY)
+    const support = this.worktopPoint(clientX, clientY, model)
+    const ground = support ?? this.groundPointAt(clientX, clientY)
     if (!ground) {
+      this.objectPreview = null
       this.clearGhost()
       this.hideSnapMarker()
       return
     }
-    const snapped = this.computeObjectSnap([ground.x, ground.z], model)
+    const offsetY = support?.offsetY ?? 0
+    const snapped = support ?? this.computeObjectSnap([ground.x, ground.z], model)
     this.snapLabel = snapped.label
-    const check = this.validateObject(model, snapped.x, snapped.z, snapped.rot, this.state.doc.activeLevelId)
+    const check = support && !support.supported ? {valid: false, reason: '物件超出台面或覆盖水槽'} :
+      this.validateObject(model, snapped.x, snapped.z, snapped.rot, this.state.doc.activeLevelId, offsetY)
     this.invalidReason = check.valid ? '' : check.reason
     this.objectPreview = {
+      offsetY,
       modelId: model.id,
       x: snapped.x,
       z: snapped.z,
@@ -2321,7 +2761,8 @@ export class EditorScene {
       reason: check.reason,
     }
     this.showSnapMarker([snapped.x, snapped.z], check.valid)
-    this.buildObjectGhost(model, snapped.x, snapped.z, snapped.rot, check.valid)
+    this.snapMarker.position.y += offsetY
+    this.buildObjectGhost(model, snapped.x, snapped.z, snapped.rot, check.valid, offsetY)
     this.publishHint()
   }
 
@@ -2354,8 +2795,8 @@ export class EditorScene {
     let x = ground.x
     let z = ground.z
     if (this.state.settings.gridSnap && !this.shiftDown) {
-      x = snapValue(x, 0.5)
-      z = snapValue(z, 0.5)
+      x = snapValue(x, this.gridStep)
+      z = snapValue(z, this.gridStep)
     }
     const rot = this.placementRotation
     const check = checkBuildingPlacement(
@@ -2388,43 +2829,14 @@ export class EditorScene {
     rot: number,
     valid: boolean,
   ) {
-    const height = floors * template.floorHeight
-    const key = `building|${template.id}|${floors}|${valid}`
+    const draft = this.state.buildingDraft
+    if (!draft) return
+    const key = ['building',template.id,floors,draft.wallColor,draft.roofFinish,draft.windowStyle,valid].join('|')
     if (this.ghostKey !== key) {
-      const group = new THREE.Group()
-      const material = valid ? GHOST_VALID_MATERIAL : GHOST_INVALID_MATERIAL
-      const boxGeometry = new THREE.BoxGeometry(template.width, height, template.depth)
-      const box = new THREE.Mesh(boxGeometry, material)
-      box.position.y = height / 2
-      group.add(box)
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(boxGeometry),
-        new THREE.LineBasicMaterial({
-          color: valid ? '#ffffff' : '#ff5a56',
-          transparent: true,
-          opacity: 0.9,
-          depthTest: false,
-        }),
-      )
-      edges.position.y = height / 2
-      group.add(edges)
-      const door = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.1, 0.16), material)
-      door.position.set(0, 1.05, template.depth / 2 + 0.09)
-      group.add(door)
-      if (template.roofStyle === 'flat') {
-        const parapet = new THREE.Mesh(
-          new THREE.BoxGeometry(template.width + 0.3, 0.4, template.depth + 0.3),
-          material,
-        )
-        parapet.position.y = height + 0.2
-        group.add(parapet)
-      } else {
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 4), material)
-        roof.rotation.y = Math.PI / 4
-        roof.scale.set(template.width * 0.72, 2.4, template.depth * 0.72)
-        roof.position.y = height + 1.2
-        group.add(roof)
-      }
+      // Build once per draft. Pointer motion only changes the world transform.
+      const building = createBuildingEntity(template.id,this.state.doc.activeLevelId,0,0,0,undefined,floors,draft)
+      const group = buildBuildingShell(building)
+      if (!valid) applyGhost(group,false)
       this.setGhostRaw(group, key, true)
     }
     const group = this.ghostGroup.children[0]
@@ -2483,11 +2895,12 @@ export class EditorScene {
     const height = style.height
     const sill = isWindow ? (style as { sill: number }).sill : 0
     const length = dist2(hit.wall.a, hit.wall.b)
-    const offset = clamp(hit.offset, width / 2 + 0.1, Math.max(width / 2 + 0.1, length - width / 2 - 0.1))
+    const step = this.state.settings.gridSnap && !this.shiftDown ? this.gridStep : 0.001
+    const offset = clamp(snapValue(hit.offset, step), width / 2 + 0.12, length - width / 2 - 0.12)
     const openings = this.allEntities().filter((entity) => entity.kind === 'opening' && entity.wallId === hit.wall.id)
     const check = checkOpeningPlacement(hit.wall, offset, width, height, sill, openings)
-    const reason = length < width + 0.3 ? '墙体长度不足，无法放置这个门窗' : check.reason
-    const valid = check.valid && length >= width + 0.3
+    const reason = length < width + 0.24 - 1e-9 ? '墙体长度不足，无法放置这个门窗' : check.reason
+    const valid = check.valid && length >= width + 0.24 - 1e-9
     this.invalidReason = valid ? '' : reason
     this.openingPreview = {
       wallId: hit.wall.id,
@@ -2502,18 +2915,19 @@ export class EditorScene {
     const dirZ = (hit.wall.b[1] - hit.wall.a[1]) / (length || 1)
     this.showSnapMarker([hit.wall.a[0] + dirX * offset, hit.wall.a[1] + dirZ * offset], valid)
     this.buildOpeningGhost(hit, width, height, sill, offset, valid)
-    this.snapLabel = '吸附到墙面'
+    this.snapLabel = '中心距起点 ' + formatLength(offset, this.state.settings.lengthUnit)
     this.publishHint()
   }
 
   private updateRoofPreview(clientX: number, clientY: number) {
+    this.roofPreview = null
     const ground = this.groundPointAt(clientX, clientY)
     if (!ground) {
       this.clearGhost()
       this.hideSnapMarker()
       return
     }
-    const room = roomAtPoint(this.allEntities(), this.state.doc.activeLevelId, [ground.x, ground.z])
+    const room = roomAtPoint(this.state.doc, this.state.doc.activeLevelId, [ground.x, ground.z])
     const options = this.state.toolOptions.roof
     if (room && room.area > 1.2) {
       const overhang = options.overhang
@@ -2552,12 +2966,7 @@ export class EditorScene {
     if (!this.slabDrag) return
     const ground = this.groundPointAt(_event.clientX, _event.clientY)
     if (!ground) return
-    let x = ground.x
-    let z = ground.z
-    if (this.state.settings.gridSnap && !this.shiftDown) {
-      x = snapValue(x, 0.25)
-      z = snapValue(z, 0.25)
-    }
+    const [x, z] = draftPoint([ground.x, ground.z], undefined, this.state.settings, this.shiftDown).point
     this.slabDrag.current = [x, z]
     const rect = this.rectFromDrag(this.slabDrag)
     const valid = rect.w >= 0.5 && rect.d >= 0.5
@@ -2567,9 +2976,14 @@ export class EditorScene {
     } else {
       this.clearGhost()
     }
-    this.snapLabel = ''
+    this.snapLabel = this.rectLabel(rect)
     this.hideSnapMarker()
     this.publishHint()
+  }
+
+  private rectLabel(rect: { w: number; d: number }) {
+    const unit = this.state.settings.lengthUnit
+    return formatLength(rect.w, unit) + ' × ' + formatLength(rect.d, unit)
   }
 
   private rectFromDrag(drag: SlabDrag) {
@@ -2578,8 +2992,8 @@ export class EditorScene {
     const z1 = Math.min(drag.start[1], drag.current[1])
     const z2 = Math.max(drag.start[1], drag.current[1])
     return {
-      x: round3((x1 + x2) / 2),
-      z: round3((z1 + z2) / 2),
+      x: (x1 + x2) / 2,
+      z: (z1 + z2) / 2,
       w: round3(x2 - x1),
       d: round3(z2 - z1),
     }
@@ -2602,16 +3016,89 @@ export class EditorScene {
     this.publishHint()
   }
 
-  private startPlanDrag(event: PointerEvent) {
+  private measureSurface(event: PointerEvent, click: boolean) {
+    this.updatePointer(event)
+    this.raycaster.setFromCamera(this.pointer, this.rig.activeCamera)
+    const roots = [...this.viewMap.values()].filter(v => v.group.visible).map(v => v.group)
+    const hit = this.visibleHits(roots).find(i => i.object.visible && i.object instanceof THREE.Mesh)
+    const snapped = hit && surfaceSnap(hit, this.rig.activeCamera, this.canvas.clientWidth, this.canvas.clientHeight, event.shiftKey,
+      this.cutting ? this.section.plane.constant : Infinity)
+    const point = snapped?.point ?? this.groundPointAt(event.clientX, event.clientY)
+    if (!point) {
+      this.hideSnapMarker()
+      useRuntime.getState().setCursor(null)
+      return
+    }
+    useRuntime.getState().setCursor([point.x,point.y,point.z])
+    this.showSnapMarker([point.x,point.z], true)
+    this.snapMarker.position.copy(point)
+    this.snapLabel = snapped?.label ?? '楼层基面'
+    if (click && (!this.spatialMeasure || this.measured)) {
+      this.spatialMeasure = { start: point.clone(), current: point }
+      this.measured = false
+    } else if (this.spatialMeasure) {
+      this.spatialMeasure.current = point
+      this.updateMeasurementLabel()
+      if (click) this.measured = true
+    }
+    this.updateBaseHint()
+    this.publishHint()
+  }
+
+  private updateMeasurementLabel() {
+    if (this.spatialMeasure) {
+      const { start, current } = this.spatialMeasure
+      this.snapLabel = spatialDistance(start, current, this.state.settings.lengthUnit)
+      return
+    }
+    if (!this.measurement) return
+    const { start, current } = this.measurement
+    const fmt = (v: number) => formatLength(v, this.state.settings.lengthUnit)
+    this.snapLabel = [fmt(dist2(start, current)), 'ΔX ' + fmt(current[0] - start[0]), 'ΔZ ' + fmt(current[1] - start[1])].join(' · ')
+  }
+
+  private measure(event: PointerEvent, click: boolean) {
+    if (this.measured && !click) return
+    if (!this.planActive) return this.measureSurface(event, click)
     const ground = this.groundPointAt(event.clientX, event.clientY)
     if (!ground) return
-    let x = ground.x
-    let z = ground.z
-    if (this.state.settings.gridSnap && !event.shiftKey) {
-      x = snapValue(x, 0.25)
-      z = snapValue(z, 0.25)
+    const { point, label } = this.computeWallPoint([ground.x, ground.z])
+    this.snapLabel = label
+    this.showSnapMarker(point, true)
+    if (click && (!this.measurement || this.measured)) {
+      this.measurement = { start: point, current: point }
+      this.measured = false
+    } else if (this.measurement) {
+      this.measurement.current = point
+      this.updateMeasurementLabel()
+      if (click) this.measured = true
     }
-    this.planDrag = { start: [x, z], current: [x, z] }
+    this.updateBaseHint()
+    this.publishHint()
+  }
+
+  private previewFixedRoom(x: number, y: number) {
+    const ground = this.groundPointAt(x, y)
+    if (!ground) return
+    const { width, depth } = this.state.toolOptions.plan
+    const { point: start } = this.computeWallPoint([ground.x, ground.z])
+    this.fixedRoom = { start, current: [start[0] + width, start[1] + depth] }
+    this.previewRoom(this.fixedRoom)
+    this.showSnapMarker(start, !this.invalidReason)
+  }
+
+  private startPlanDrag(event: PointerEvent) {
+    if (this.state.toolOptions.plan.fixedSize) {
+      this.previewFixedRoom(event.clientX, event.clientY)
+      this.planDrag = this.fixedRoom
+      this.fixedRoom = null
+      this.finishPlanDrag()
+      return
+    }
+    const ground = this.groundPointAt(event.clientX, event.clientY)
+    if (!ground) return
+    const { point } = this.computeWallPoint([ground.x, ground.z])
+    this.planDrag = { start: point, current: point }
     this.capturePointer(event)
     this.invalidReason = ''
     this.publishHint()
@@ -2621,17 +3108,15 @@ export class EditorScene {
     if (!this.planDrag) return
     const ground = this.groundPointAt(clientX, clientY)
     if (!ground) return
-    let x = ground.x
-    let z = ground.z
-    if (this.state.settings.gridSnap && !this.shiftDown) {
-      x = snapValue(x, 0.25)
-      z = snapValue(z, 0.25)
-    }
-    this.planDrag.current = [x, z]
-    const rect = this.rectFromDrag(this.planDrag)
-    const valid = rect.w >= 2 && rect.d >= 2
-    this.invalidReason = valid ? '' : '房间最小 2.0 × 2.0 m'
-    this.snapLabel = `${rect.w.toFixed(2)} × ${rect.d.toFixed(2)} m`
+    this.planDrag.current = this.computeWallPoint([ground.x, ground.z]).point
+    this.previewRoom(this.planDrag)
+  }
+
+  private previewRoom(drag: SlabDrag) {
+    const rect = this.rectFromDrag(drag)
+    this.invalidReason = planPlacementError(rect, this.state.doc, this.state.toolOptions.wall.thickness) ?? ''
+    const valid = !this.invalidReason
+    this.snapLabel = this.rectLabel(rect)
     if (rect.w > 0.2 && rect.d > 0.2) {
       this.buildPlanGhost(rect, valid)
     } else {
@@ -2645,8 +3130,8 @@ export class EditorScene {
     if (!this.planDrag) return
     const rect = this.rectFromDrag(this.planDrag)
     const attempted = rect.w > 0.2 && rect.d > 0.2
-    const valid = rect.w >= 2 && rect.d >= 2
-    if (attempted && valid) {
+    const error = planPlacementError(rect, this.state.doc, this.state.toolOptions.wall.thickness)
+    if (attempted && !error) {
       const level = this.state.doc.levels.find((item) => item.id === this.state.doc.activeLevelId)
       if (level) {
         const entities = createPlanRoom(
@@ -2662,11 +3147,11 @@ export class EditorScene {
         } else {
           useEditor.getState().beginHistory('平面生成房间')
           useEditor.getState().addEntities(entities, false)
-          useRuntime.getState().toast(`已生成 ${rect.w.toFixed(2)} × ${rect.d.toFixed(2)} m 房间`, 'success')
+          useRuntime.getState().toast('已生成 ' + this.rectLabel(rect) + ' 房间', 'success')
         }
       }
-    } else if (attempted) {
-      useRuntime.getState().toast('房间最小 2.0 × 2.0 m', 'warn')
+    } else if (attempted && error) {
+      useRuntime.getState().toast(error, 'warn')
     }
     this.planDrag = null
     this.clearGhost()
@@ -2702,13 +3187,13 @@ export class EditorScene {
       group.add(mesh)
     }
     const outline = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(rect.w + 0.02, 0.02, rect.d + 0.02)),
+      new THREE.EdgesGeometry(floor.geometry),
       valid ? PLAN_OUTLINE_VALID : PLAN_OUTLINE_INVALID,
     )
     outline.position.set(rect.x, elevation + 0.08, rect.z)
     outline.renderOrder = 6
     group.add(outline)
-    const key = `plan|${rect.x.toFixed(2)}|${rect.z.toFixed(2)}|${rect.w.toFixed(2)}|${rect.d.toFixed(2)}|${thickness}|${height}|${valid}`
+    const key = `plan|${rect.x.toFixed(3)}|${rect.z.toFixed(3)}|${rect.w.toFixed(3)}|${rect.d.toFixed(3)}|${thickness}|${height}|${valid}`
     this.setGhostRaw(group, key, true)
   }
 
@@ -2716,7 +3201,8 @@ export class EditorScene {
     if (!this.hasPointer) return
     const x = this.lastClient.x
     const y = this.lastClient.y
-    if (this.state.tool === 'plan') this.updatePlanDrag(x, y)
+    if (this.state.tool === 'plan' && this.state.toolOptions.plan.fixedSize) this.previewFixedRoom(x, y)
+    else if (this.state.tool === 'plan') this.updatePlanDrag(x, y)
     else if (this.state.tool === 'wall') this.updateWallPreview(x, y)
     else if (this.state.tool === 'path') this.updatePathPreview(x, y)
     else if (this.state.tool === 'object') this.updateObjectPreview(x, y)
@@ -2726,11 +3212,21 @@ export class EditorScene {
   }
 
   private cancelDrafts() {
+    this.invalidate()
+    this.releasePointer()
+    this.wallLengthText = ''
+    this.wallTarget = null
     this.wallDraft = null
     this.pathDraft = null
     this.pathClosed = false
     this.slabDrag = null
     this.planDrag = null
+    this.fixedRoom = null
+    this.measurement = null
+    this.spatialMeasure = null
+    if (!this.planActive) this.drawing.canvas.hidden = true
+    this.snapMarker.rotation.set(0, 0, 0)
+    this.measured = false
     this.handleDrag = null
     this.handleDragHistory = false
     this.objectPreview = null
@@ -2746,12 +3242,17 @@ export class EditorScene {
   }
 
   private finishDraftFromRightClick() {
-    if (this.wallDraft || this.pathDraft) this.finishDraft()
+    if (this.measurement || this.spatialMeasure) this.cancelDrafts()
+    else if (this.wallDraft || this.pathDraft) this.finishDraft()
   }
 
   private finishDraft() {
     if (this.wallDraft) {
+      this.wallLengthText = ''
+      this.wallTarget = null
       this.wallDraft = null
+      this.snapLabel = ''
+      this.invalidReason = ''
       this.clearDraftGroup()
       this.clearGhost()
       this.hideSnapMarker()
@@ -2804,6 +3305,7 @@ export class EditorScene {
       kind: 'object',
       levelId: this.state.doc.activeLevelId,
       modelId: preview.modelId,
+      offsetY: preview.offsetY || undefined,
       x: preview.x,
       z: preview.z,
       rot: preview.rot,
@@ -2890,10 +3392,17 @@ export class EditorScene {
     this.activePointerId = null
   }
 
+  private restoreDrag() {
+    const start = this.dragStart
+    this.dragStart = null
+    if (start) useEditor.setState({ doc: start.doc, past: start.past, future: start.future, dirty: start.dirty, revision: start.revision })
+  }
+
   private startHandleDrag(ref: HandleRef, event: PointerEvent) {
     const entity = this.state.doc.entities[ref.entityId]
     if (!entity) return
-    this.handleDrag = { ref, original: structuredClone(entity) }
+    this.handleDrag = { ref }
+    this.dragStart = this.state
     this.handleDragHistory = false
     this.clearGhost()
     this.clearHover()
@@ -2912,12 +3421,15 @@ export class EditorScene {
     if (drag.ref.handle === 'wall-endpoint' && entity.kind === 'wall' && drag.ref.end) {
       const snapped = this.computeWallHandlePoint(raw, entity.id)
       const old = entity[drag.ref.end]
-      if (dist2(old, snapped.point) < 0.001) return
-      if (!this.handleDragHistory) {
-        useEditor.getState().beginHistory('调整墙体')
-        this.handleDragHistory = true
+      if (dist2(old, snapped.point) < 1e-8) return
+      const error = useEditor.getState().editWall({ ...entity, [drag.ref.end]: snapped.point }, !this.handleDragHistory, this.dragStart?.doc)
+      if (error) {
+        this.invalidReason = error
+        this.showSnapMarker(snapped.point, false)
+        this.publishHint()
+        return
       }
-      useEditor.getState().updateEntity(entity.id, { [drag.ref.end]: snapped.point }, false)
+      this.handleDragHistory = true
       this.snapLabel = snapped.label
       this.invalidReason = ''
       if (snapped.label) this.showSnapMarker(snapped.point, true)
@@ -2928,7 +3440,7 @@ export class EditorScene {
       const index = drag.ref.index
       const points = entity.points.map((point) => [point[0], point[1]] as Vec2)
       if (!points[index]) return
-      if (dist2(points[index], snapped.point) < 0.001) return
+      if (dist2(points[index], snapped.point) < 1e-8) return
       points[index] = snapped.point
       if (!this.handleDragHistory) {
         useEditor.getState().beginHistory('调整路径')
@@ -2951,22 +3463,16 @@ export class EditorScene {
     if (this.handleDragHistory && entity) {
       let result = { valid: true, reason: '' }
       if (entity.kind === 'wall') {
-        result = checkWallPlacement(
-          entity.a,
-          entity.b,
-          entity.thickness,
-          entity.levelId,
-          this.allEntities(),
-          entity.id,
-        )
+        result = checkWallEdit(entity, this.allEntities())
       } else if (entity.kind === 'path') {
         result = checkPathPlacement(entity, this.allEntities(), entity.id)
       }
       if (!result.valid) {
-        useEditor.getState().undo()
+        this.restoreDrag()
         useRuntime.getState().toast(result.reason || '调整后的位置无效，已还原', 'warn')
       }
     }
+    this.dragStart = null
     this.handleDragHistory = false
     this.hideSnapMarker()
     this.snapLabel = ''
@@ -2979,22 +3485,38 @@ export class EditorScene {
   private startSlabDrag(event: PointerEvent) {
     const ground = this.groundPointAt(event.clientX, event.clientY)
     if (!ground) return
-    let x = ground.x
-    let z = ground.z
-    if (this.state.settings.gridSnap && !event.shiftKey) {
-      x = snapValue(x, 0.25)
-      z = snapValue(z, 0.25)
-    }
+    const [x, z] = draftPoint([ground.x, ground.z], undefined, this.state.settings, event.shiftKey).point
     this.slabDrag = { start: [x, z], current: [x, z] }
     this.capturePointer(event)
     this.invalidReason = ''
     this.publishHint()
   }
 
-  private onWallClick(event: PointerEvent) {
+  private wallCandidate(raw: Vec2): { point: Vec2; label: string; error?: string } {
+    const snap = this.computeWallPoint(raw)
+    const origin = this.wallDraft?.points.at(-1)
+    if (!origin || !this.wallLengthText) return snap
+    const [distance, degrees] = this.wallLengthText.split('<')
+    const length = parseValue(distance, this.state.settings.lengthUnit)
+    if (!length || length < 0.25 || length > 1000) {
+      return { point: origin, label: '', error: '请输入 250 mm 至 1000 m 的墙长' }
+    }
+    const angle = degrees === undefined ? wallAngle(origin, snap.point) : parseValue(degrees)
+    if (angle === null) return { point: origin, label: '', error: '请输入方向角，0° 指向 +X，90° 指向 +Z' }
+    return {
+      point: endPoint(origin, length, angle),
+      label: angle.toFixed(2) + '°',
+    }
+  }
+
+  private onWallClick(event: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const ground = this.groundPointAt(event.clientX, event.clientY)
     if (!ground) return
-    const snapped = this.computeWallPoint([ground.x, ground.z])
+    const snapped = this.wallCandidate([ground.x, ground.z])
+    if (snapped.error) {
+      useRuntime.getState().toast(snapped.error, 'warn')
+      return
+    }
     this.snapLabel = snapped.label
     if (!this.wallDraft) {
       this.wallDraft = { points: [snapped.point], createdIds: new Set(), historyStarted: false }
@@ -3007,7 +3529,7 @@ export class EditorScene {
     }
     const first = this.wallDraft.points[0]
     const last = this.wallDraft.points[this.wallDraft.points.length - 1]
-    const closing = this.wallDraft.points.length >= 2 && dist2(snapped.point, first) < 0.05
+    const closing = this.wallDraft.points.length >= 3 && dist2(snapped.point, first) < 1e-7
     if (!closing && dist2(snapped.point, last) < 0.03) return
     const check = checkWallPlacement(
       last,
@@ -3024,7 +3546,11 @@ export class EditorScene {
       useEditor.getState().beginHistory('绘制墙体')
       this.wallDraft.historyStarted = true
     }
-    const wall = this.makeWallEntity(last, snapped.point)
+    this.wallLengthText = ''
+    this.wallTarget = null
+    this.clearGhost()
+    this.invalidReason = ''
+    const wall = this.makeWallEntity(last, closing ? first : snapped.point)
     this.wallDraft.createdIds.add(wall.id)
     useEditor.getState().addEntity(wall, false)
     if (closing) {
@@ -3073,11 +3599,13 @@ export class EditorScene {
 
   private onPointerDown = (event: PointerEvent) => {
     if (event.altKey) return
+    this.invalidate()
     if (event.button !== 0) return
     this.canvas.focus()
+    this.flushPointerMove()
     this.updatePointer(event)
     this.shiftDown = event.shiftKey
-    if (this.transformControls.axis) return
+    if (this.transformControls.object && this.transformControls.axis) return
     const tool = this.state.tool
     if (tool === 'select') {
       this.clearGhost()
@@ -3101,6 +3629,7 @@ export class EditorScene {
       }
       return
     }
+    if (tool === 'measure') return this.measure(event, true)
     if (tool === 'plan') {
       this.startPlanDrag(event)
       return
@@ -3138,6 +3667,27 @@ export class EditorScene {
     }
   }
 
+  dragPlacement(event: PointerEvent, drop: boolean) {
+    const rect = this.canvas.getBoundingClientRect()
+    const {clientX:x,clientY:y} = event
+    this.invalidate()
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+      document.elementFromPoint(x,y) !== this.canvas) {
+      if (this.hasPointer) this.onPointerLeave()
+      return
+    }
+    this.updatePointer(event)
+    this.shiftDown = event.shiftKey
+    this.refreshPreviewFromLastPointer()
+    if (!drop) return
+    const tool = this.state.tool
+    if (tool === 'object') this.placeObject()
+    else if (tool === 'building') this.placeBuildingDraft()
+    else if (tool === 'door' || tool === 'window') this.placeOpening()
+    else if (tool === 'roof') this.placeRoof()
+    this.onPointerLeave()
+  }
+
   private onPointerMove = (event: PointerEvent) => {
     if (event.altKey) {
       this.pendingPointerEvent = null
@@ -3165,7 +3715,25 @@ export class EditorScene {
 
   private processPointerMove = (event: PointerEvent) => {
     if (event.altKey) return
+    if (this.state.tool !== 'select' || this.handleDrag) this.invalidate()
     this.shiftDown = event.shiftKey
+    const now = performance.now()
+    if (this.state.tool === 'measure' && !this.planActive) {
+      this.clearHover()
+      return this.measure(event, false)
+    }
+    if (this.state.tool === 'object' && !this.planActive) {
+      this.clearHover()
+      this.updateObjectPreview(event.clientX, event.clientY)
+      const p = this.snapMarker.position
+      useRuntime.getState().setCursor(this.objectPreview ? [p.x, this.activeElevation() + this.objectPreview.offsetY, p.z] : null)
+      return
+    }
+    if (now - this.lastCursorUpdate > 32) {
+      this.lastCursorUpdate = now
+      const hit = this.groundPointAt(event.clientX, event.clientY)
+      useRuntime.getState().setCursor(hit ? [round3(hit.x), this.activeElevation(), round3(hit.z)] : null)
+    }
     if (this.handleDrag) {
       this.updateHandleDrag(event)
       return
@@ -3200,6 +3768,7 @@ export class EditorScene {
       return
     }
     this.clearHover()
+    if (tool === 'measure') return this.measure(event, false)
     if (tool === 'door' || tool === 'window') {
       this.updateOpeningPreview(event.clientX, event.clientY)
       return
@@ -3212,12 +3781,8 @@ export class EditorScene {
       useRuntime.getState().setCursor(null)
       return
     }
-    const now = performance.now()
-    if (now - this.lastCursorUpdate > 80) {
-      this.lastCursorUpdate = now
-      useRuntime.getState().setCursor([round3(ground.x), this.activeElevation(), round3(ground.z)])
-    }
     if (tool === 'plan') {
+      if (this.state.toolOptions.plan.fixedSize) return this.previewFixedRoom(event.clientX, event.clientY)
       this.clearGhost()
       this.hideSnapMarker()
       this.invalidReason = ''
@@ -3242,7 +3807,15 @@ export class EditorScene {
     }
   }
 
-  private onPointerUp = (_event: PointerEvent) => {
+  private onPointerCancel = () => {
+    this.pendingPointerEvent = null
+    if (this.handleDrag && this.handleDragHistory) this.restoreDrag()
+    this.cancelDrafts()
+  }
+
+  private onPointerUp = (event: PointerEvent) => {
+    this.invalidate()
+    if (this.activePointerId !== null && this.activePointerId !== event.pointerId) return
     this.flushPointerMove()
     if (this.slabDrag) {
       this.finishSlabDrag()
@@ -3262,10 +3835,15 @@ export class EditorScene {
   private onPointerLeave = () => {
     if (this.slabDrag || this.planDrag || this.handleDrag) return
     this.hasPointer = false
+    this.fixedRoom = null
+    this.openingPreview = null
+    this.pendingPointerEvent = null
     this.clearGhost()
     this.hideSnapMarker()
     this.clearHover()
-    this.snapLabel = ''
+    if (!this.measured) this.snapLabel = ''
+    this.invalidReason = ''
+    this.publishHint()
     useRuntime.getState().setCursor(null)
   }
 
@@ -3294,7 +3872,8 @@ export class EditorScene {
   }
 
   private onKeyDown = (event: KeyboardEvent) => {
-    if (this.isTypingTarget(event.target)) return
+    if (this.isTypingTarget(event.target) || event.isComposing || event.defaultPrevented) return
+    this.invalidate()
     const key = event.key.toLowerCase()
     const ctrl = event.ctrlKey || event.metaKey
     if (ctrl && key === 'z') {
@@ -3325,9 +3904,34 @@ export class EditorScene {
       window.dispatchEvent(new CustomEvent('civitas:open-project'))
       return
     }
+    if (ctrl || event.altKey) return
+    if (this.wallDraft) this.flushPointerMove()
+    if (this.wallDraft && this.hasPointer) {
+      if (/^[0-9.,<>-]$/.test(key)) {
+        event.preventDefault()
+        const next = this.wallLengthText + key.replace(',', '.').replace('>', '<')
+        if (/^\d{0,7}(?:\.\d{0,3})?(?:<-?\d{0,3}(?:\.\d{0,4})?)?$/.test(next)) this.wallLengthText = next
+        this.refreshPreviewFromLastPointer()
+        return
+      }
+      if (this.wallLengthText && ['backspace', 'escape', 'enter'].includes(key)) {
+        event.preventDefault()
+        if (key === 'enter') {
+          this.onWallClick({ clientX: this.lastClient.x, clientY: this.lastClient.y })
+          return
+        } else this.wallLengthText = key === 'escape' ? '' : this.wallLengthText.slice(0, -1)
+        this.refreshPreviewFromLastPointer()
+        return
+      }
+    }
     if (key === 'escape') {
       event.preventDefault()
-      if (this.wallDraft || this.pathDraft || this.slabDrag || this.planDrag) this.cancelDrafts()
+      if (useRuntime.getState().helpOpen) {
+        useRuntime.getState().setHelpOpen(false)
+        return
+      }
+      if (this.handleDrag) this.onPointerCancel()
+      else if (this.measurement || this.spatialMeasure || this.wallDraft || this.pathDraft || this.slabDrag || this.planDrag) this.cancelDrafts()
       else if (this.state.settings.planMode) useEditor.getState().patchSettings({ planMode: false })
       else if (this.state.buildingSession) {
         if (this.state.selectedId) useEditor.getState().select(null)
@@ -3421,15 +4025,10 @@ export class EditorScene {
     }
   }
 
-  // interaction methods appended below
 }
 
 function round3(value: number) {
   return Math.round(value * 1000) / 1000
-}
-
-function roundTo(value: number, step: number) {
-  return Math.round(value / step) * step
 }
 
 function pathTypeName(type: string) {

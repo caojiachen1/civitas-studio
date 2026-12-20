@@ -1,6 +1,11 @@
+import { interiorViews } from '../editor/interiorViews'
+import { useMemo } from 'react'
+import { VISUAL_STYLES, hasLinework, isVisualStyle, type Projection } from '../editor/types'
 import {
   AlertTriangle,
   Armchair,
+  Box,
+  Layers2,
   Building2,
   Eye,
   Grid3X3,
@@ -13,11 +18,12 @@ import {
   Route,
   X,
 } from 'lucide-react'
+import { PlanDimensions } from './PlanDimensions'
 import { useEditor } from '../editor/store'
 import { useRuntime } from '../editor/runtime'
 import { getEditorScene } from '../editor/engineRef'
 import { pathTypeLabel, toolLabelForState } from './labels'
-import { EmptyState, Segmented } from './common'
+import { EmptyState, NumberField, Segmented } from './common'
 
 function BuildingSessionBar() {
   const session = useEditor((state) => state.buildingSession)
@@ -94,47 +100,99 @@ function BuildingSessionBar() {
   )
 }
 
+export function ViewTabs() {
+  const levelName = useEditor((state) => state.doc.levels.find((level) => level.id === state.doc.activeLevelId)?.name)
+  const planMode = useEditor((state) => state.settings.planMode)
+  const patchSettings = useEditor((state) => state.patchSettings)
+  const { visualStyle, lineWeight, sectionHeight } = useEditor((state) => state.settings)
+  const doc = useEditor(s => s.doc)
+  const planSite = useEditor(s => s.settings.planSite)
+  const views = useMemo(() => interiorViews.flatMap(view => {
+    const id = doc.entityOrder.find(id => {
+      const e = doc.entities[id]
+      return e.kind === 'object' && e.modelId === view.model && e.levelId === doc.activeLevelId
+    })
+    return id ? [{ ...view, id }] : []
+  }), [doc])
+  const detail = useRuntime(s => s.interiorId)
+  const active = views.find(v => v.id === detail)
+  const enter = (id: string) => {
+    if (id) getEditorScene()?.showInterior(id)
+    else getEditorScene()?.restoreOverview()
+  }
+  return (
+    <div className="view-tabs" data-ui-scope="views">
+      <button type="button" aria-pressed={!planMode} onClick={() => patchSettings({ planMode: false })}><Rotate3d size={15} />三维视图</button>
+      <button type="button" aria-pressed={planMode} onClick={() => patchSettings({ planMode: true })}><Grid3X3 size={15} /><span>{levelName} · 平面</span></button>
+      {planMode && <div className="view-style-controls">
+        <select aria-label="平面显示范围" value={planSite ? 'site' : 'floor'} onChange={e => patchSettings({planSite:e.target.value === 'site'})}>
+          <option value="floor">建筑平面</option><option value="site">含场地总平</option>
+        </select>
+      </div>}
+      {!planMode && <div className="view-style-controls">
+        {sectionHeight !== null && <div className="cut-height" title="相对当前楼层的水平剖切高度">
+          <NumberField label="剖切高度" value={sectionHeight} min={0.05} max={200} step={0.01} suffix="m" compact
+            onChange={value => patchSettings({sectionHeight:value})} />
+        </div>}
+        {sectionHeight === null && !!views.length && <>
+          <button type="button" data-automation-id="view-kitchen" title={active ? '返回之前的视角' : '进入' + views[0].label}
+            onClick={() => enter(active ? '' : views[0].id)}><Eye size={14} />{active ? '返回视角' : views[0].label + '视角'}</button>
+          {views.length > 1 && <select className="detail-picker" aria-label="室内视角" title="选择室内视角" value={active?.id ?? ''} onChange={e => enter(e.target.value)}>
+            <option value="" disabled={!active}>{active ? '返回原视角' : '室内视角'}</option>
+            {views.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+          </select>}
+        </>}
+        <select aria-label="三维显示样式" value={visualStyle} onChange={e => {
+          if (isVisualStyle(e.target.value)) patchSettings({visualStyle:e.target.value})
+        }}>
+          {Object.entries(VISUAL_STYLES).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+        {hasLinework(visualStyle) &&
+          <select aria-label="轮廓线宽" value={lineWeight} onChange={e => patchSettings({lineWeight:Number(e.target.value)})}>
+            <option value="0.7">细线</option><option value="1">标准线</option><option value="1.65">粗线</option>
+          </select>}
+      </div>}
+    </div>
+  )
+}
+
 export function SceneOverlay() {
+  const projection = useRuntime((state) => state.projection)
   const tool = useEditor((state) => state.tool)
   const activeModelId = useEditor((state) => state.activeModelId)
   const entityCount = useEditor((state) => state.doc.entityOrder.length)
   const invalidReason = useRuntime((state) => state.invalidReason)
   const snapLabel = useRuntime((state) => state.snapLabel)
+  const sectionActive = useEditor((state) => state.settings.sectionHeight !== null)
   const pathType = useEditor((state) => state.toolOptions.path.type)
   const planMode = useEditor((state) => state.settings.planMode)
-  const patchSettings = useEditor((state) => state.patchSettings)
   const label = tool === 'path' ? pathTypeLabel(pathType) : toolLabelForState(tool, activeModelId)
 
   return (
     <>
-      {planMode && (
-        <button type="button" className="plan-exit" onClick={() => patchSettings({ planMode: false })}>
-          <Rotate3d size={15} />
-          退出平面模式
-        </button>
-      )}
+      {planMode && <PlanDimensions />}
       <BuildingSessionBar />
-      <div className={`scene-mode-chip ${invalidReason ? 'is-invalid' : ''}`}>
+      {(tool !== 'select' || invalidReason || snapLabel) && <div className={`scene-mode-chip ${invalidReason ? 'is-invalid' : ''}`}>
         <span className="mode-dot" />
         <div>
           <span className="mode-label">当前工具</span>
           <strong>{label}</strong>
         </div>
-        {snapLabel && !invalidReason && <span className="mode-snap">{snapLabel}</span>}
+        {snapLabel && <span className="mode-snap">{snapLabel}</span>}
         {invalidReason && <span className="mode-invalid">{invalidReason}</span>}
-      </div>
+      </div>}
 
-      {entityCount === 0 && (
+      {entityCount === 0 && tool === 'select' && (
         <div className="scene-empty">
           <EmptyState
             icon={Sparkles}
             title="一块等待建造的场地"
-            hint="从左侧「建城」一键生成街区，或从「平面」拖一个房间、选择墙体/路径/家具开始；也可以加载示例场景查看完整作品。"
+            hint="从顶部「街区」生成城市，或点「房间」拖一个房间、选择墙体/路径/家具开始；也可以加载示例场景查看完整作品。"
           />
         </div>
       )}
 
-      <div className="scene-bottom-left">
+      {!planMode && tool !== 'select' && tool !== 'measure' && <div className="scene-bottom-left">
         <div className="preview-legend">
           <span>
             <i className="legend-swatch is-valid" /> 可放置
@@ -146,13 +204,22 @@ export function SceneOverlay() {
             <i className="legend-swatch is-snap" /> 吸附点
           </span>
         </div>
-      </div>
+      </div>}
 
       <div className="scene-bottom-right">
         <div className="view-controls">
+          {!planMode && <select aria-label="投影方式" value={projection} title="正交立面隐藏场地、植被和室外陈设"
+            onChange={e => getEditorScene()?.setProjection(e.target.value as Projection)}>
+            <option value="perspective">透视</option>
+            <option value="parallel">平行投影</option>
+            <option value="south">南立面</option><option value="east">东立面</option>
+            <option value="north">北立面</option><option value="west">西立面</option>
+          </select>}
+          {!planMode && <button type="button" title="本层水平剖切" aria-pressed={sectionActive} onClick={() => getEditorScene()?.toggleSection()}><Layers2 size={15}/>剖切</button>}
+          {!planMode && <button type="button" title="正交等轴测图" onClick={() => getEditorScene()?.isometricView()}><Box size={15} />轴测</button>}
           <button type="button" title="俯视图" onClick={() => getEditorScene()?.topView()}>
             <Grid3X3 size={15} />
-            俯视
+            {planMode ? '建筑范围' : '俯视'}
           </button>
           <button type="button" title="全览场景" onClick={() => getEditorScene()?.focusAll()}>
             <Maximize2 size={15} />
@@ -193,6 +260,8 @@ export function Toasts() {
 }
 
 const SHORTCUTS = [
+  { icon: Grid3X3, keys: '数字 + Enter', text: '绘墙时指定长度，单位取自顶部工具栏' },
+  { icon: Grid3X3, keys: 'Shift + ↑ / ↓', text: '尺寸框内微调 1 mm，支持 mm、cm、m 后缀' },
   { icon: MousePointer2, keys: '左键', text: '选择 / 放置 / 添加控制点' },
   { icon: MousePointer2, keys: 'Alt + 左键拖动', text: '平移视图' },
   { icon: MousePointer2, keys: 'Alt + 右键拖动', text: '旋转视角' },
@@ -231,15 +300,15 @@ export function HelpModal() {
             <ol className="help-steps">
               <li>
                 <strong>想省事就一键建城</strong>
-                <span>左侧「建城」选城市气质和规模，一次铺好路网、建筑、树木与街具。</span>
+                <span>顶部「街区」选城市气质和规模，一次铺好路网、建筑、树木与街具。</span>
               </li>
               <li>
                 <strong>选工具或模板</strong>
-                <span>建筑模板点一下就会跟着鼠标出现预览；墙体、路径与组件库在左侧栏。</span>
+                <span>建筑模板点一下就会跟着鼠标出现预览；在顶部选择墙体、道路或家具，再到左侧设置参数。</span>
               </li>
               <li>
                 <strong>观察预览</strong>
-                <span>浅灰色为可放置，红色为禁止放置并会说明原因。</span>
+                <span>光标旁的吸附点和工具提示会显示能否放置，冲突时会显示原因。</span>
               </li>
               <li>
                 <strong>点击确认</strong>
@@ -247,16 +316,16 @@ export function HelpModal() {
               </li>
               <li>
                 <strong>继续编辑</strong>
-                <span>用选择工具拖动手柄，或在右侧属性面精修；Ctrl+Z 撤销整批操作。</span>
+                <span>用选择工具拖动手柄，或在右侧属性面板精修；Ctrl+Z 撤销整批操作。</span>
               </li>
             </ol>
           </section>
           <section>
             <h3>吸附与合法性</h3>
             <ul className="help-list">
-              <li>墙体端点吸附半径 0.8 m；墙端靠近已有墙的中段时也会吸附到墙面，隔墙接上外墙后即可被识别为独立房间。</li>
+              <li>墙端可吸附到已有墙的端点、中点或轴线。放大视图能缩小吸附范围，方便区分相近的点。</li>
               <li>道路与河流端点按类型使用 1.2–2.6 m 吸附半径；绘制路径时默认按 15° 吸附，按住 Shift 自由绘制。</li>
-              <li>家具靠墙时会自动转向并贴墙 4 cm；重叠墙体或家具则显示红色禁止预览。</li>
+              <li>支持靠墙放置的家具会自动转向，与墙面预留约 25 mm。</li>
               <li>河流与道路交叉时，需要改用桥梁；道路不能生成在水面上。</li>
               <li>屋顶工具会自动寻找墙体围成的闭合房间，并按房间外接矩形生成屋顶。</li>
             </ul>
@@ -264,19 +333,25 @@ export function HelpModal() {
           <section>
             <h3>平面建造</h3>
             <p className="help-copy">
-              左侧「平面」面板会进入俯视锁定视角。拖出矩形即可自动生成墙体、楼板、门窗；手工画完闭合墙环后，点「补全闭合房间」补上楼板/屋顶/门。
+              顶部「房间」打开正交平面图。拖出矩形，或开启「固定宽度与进深」并单击左上角。选中墙、门窗、楼板或家具后，单击白底尺寸编辑，按 Enter 确认。旋转后的家具按自身宽度和进深标注。
             </p>
             <p className="help-copy">
               「复制到新楼层」会把本层平面整体抬到新的标高，快速叠出多层建筑；最后在顶层打开自动屋顶并补全即可封顶。
             </p>
             <p className="help-copy">
-              退出平面模式：点击视图右上角「退出平面模式」、状态栏的平面模式按钮、再次点击左侧「平面」栏，或按 <kbd>Esc</kbd>。
+              点击「三维视图」标签、状态栏的平面按钮，或在结束绘制后按 <kbd>Esc</kbd>。
+            </p>
+          </section>
+          <section>
+            <h3>水平剖切</h3>
+            <p className="help-copy">
+              在三维视图右下角打开「剖切」，默认切面在本层标高以上 1200 mm。修改顶部的「剖切高度」可查看不同高度的门窗洞口和室内布置。再次点击「剖切」恢复原视角，保存和导出均保留完整模型。
             </p>
           </section>
           <section>
             <h3>建筑内外分离</h3>
             <p className="help-copy">
-              左侧「建筑」面板点击模板即进入放置预览：鼠标在地面上移动，白色预览可放置、红色表示冲突，<kbd>R</kbd> 旋转。放下前还能调楼层数、立面颜色、屋顶材质、窗型，并选择自动精装和附带庭院。
+              进入顶部「建筑」后，在左侧点击模板即进入放置预览：鼠标在地面上移动，红色吸附点表示冲突，<kbd>R</kbd> 旋转。放下前还能调楼层数、立面颜色、屋顶材质、窗型，并选择自动精装和附带庭院。
             </p>
             <p className="help-copy">
               建筑在城市里始终是一个整体，可拖动/旋转/复制。双击建筑或点右侧「进入建筑」进入内部；顶部栏切换「外骨架 / 内饰」，内饰会把视角放进当前楼层并剖切靠相机一侧的外墙。

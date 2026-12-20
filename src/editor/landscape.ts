@@ -78,7 +78,7 @@ export function landscapeBuilding(building: BuildingEntity, existing: Entity[]):
     for (const other of obstacles) {
       const fp = footprints.get(other.modelId)
       if (!fp) continue
-      if (obbOverlap(obb, objectOBB(other.x, other.z, other.rot, fp[0], fp[1], other.scale), 0.3)) return false
+      if (obbOverlap(obb, objectOBB(other.x, other.z, other.rot, fp[0], fp[1], other.scale, other), 0.3)) return false
     }
     return true
   }

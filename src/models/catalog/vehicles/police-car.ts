@@ -1,3 +1,4 @@
+import { roadWheel } from '../../wheels'
 import { C, box, cyl, defineModel, rbox } from '../../kit'
 
 const paint = '#ecebe5'
@@ -9,11 +10,7 @@ const chrome = C.steel
 const blue = '#5f7fa6'
 
 // axle along X, tread touches y = 0
-const wheel = (x: number, z: number) => [
-  cyl(0.35, 0.35, 0.26, x, 0.35, z, tire, { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 20),
-  cyl(0.21, 0.21, 0.268, x, 0.35, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 18),
-  cyl(0.07, 0.07, 0.274, x, 0.35, z, dark, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 12),
-]
+const wheel = (x: number, z: number) => roadWheel(x, z, 0.35, 0.26, 0.21, tire, chrome, 7)
 
 export default defineModel({
   id: 'police-car',
@@ -25,10 +22,10 @@ export default defineModel({
   placement: 'on-road',
   parts: [
     // wheels
-    ...wheel(-0.8, 1.45),
-    ...wheel(0.8, 1.45),
-    ...wheel(-0.8, -1.45),
-    ...wheel(0.8, -1.45),
+    ...wheel(-0.806, 1.45),
+    ...wheel(0.806, 1.45),
+    ...wheel(-0.806, -1.45),
+    ...wheel(0.806, -1.45),
 
     // white body, shoulder line, bonnet and side skirts
     rbox(1.84, 0.6, 4.35, 0.12, 0, 0.7, 0, paint, { mat: 'gloss' }),

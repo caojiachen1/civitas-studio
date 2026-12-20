@@ -52,6 +52,17 @@ export class GeometryCollector {
     this.add(geo, material)
   }
 
+  addCylinder(a: THREE.Vector3, b: THREE.Vector3, radius: number, material: THREE.Material, segments = 20) {
+    const axis = b.clone().sub(a)
+    const length = axis.length()
+    if (length < 1e-6) return
+    const geo = new THREE.CylinderGeometry(radius, radius, length, segments)
+    const center = a.clone().lerp(b, 0.5)
+    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), axis.normalize()))
+    geo.translate(center.x, center.y, center.z)
+    this.add(geo, material)
+  }
+
   addBeam(a: THREE.Vector3, b: THREE.Vector3, width: number, height: number, material: THREE.Material) {
     const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5)
     const xAxis = new THREE.Vector3().subVectors(b, a)

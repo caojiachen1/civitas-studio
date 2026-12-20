@@ -12,9 +12,9 @@ import {
   type Vec2,
   type WallEntity,
 } from './types'
-import { checkOpeningPlacement } from './validation'
-import { pointInPolygon } from './geom'
-import { detectRooms, type DetectedRoom } from './builders/rooms'
+import { checkOpeningPlacement, checkWallPlacement } from './validation'
+import { pointInPolygon, pointSegmentDistance } from './geom'
+import { levelRooms, type DetectedRoom } from './builders/rooms'
 
 export interface PlanRect {
   x: number
@@ -141,7 +141,35 @@ export function isTopLevel(doc: EditorDocument, levelId: string): boolean {
   return Math.abs(level.elevation - top) < 0.001
 }
 
-const near = (a: Vec2, b: Vec2) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= 0.12
+function planSides(rect: PlanRect, level: Level, doc: EditorDocument) {
+  const x0 = rect.x - rect.w / 2, x1 = rect.x + rect.w / 2
+  const z0 = rect.z - rect.d / 2, z1 = rect.z + rect.d / 2
+  const existing = Object.values(doc.entities).filter(
+    (e): e is WallEntity => e.kind === 'wall' && e.levelId === level.id,
+  )
+  const sides: [Vec2, Vec2][] = [
+    [[x0, z0], [x1, z0]], [[x1, z0], [x1, z1]],
+    [[x1, z1], [x0, z1]], [[x0, z1], [x0, z0]],
+  ]
+  return sides.map(([a, b]) => ({
+    a, b,
+    shared: existing.find((wall) => pointSegmentDistance(a, wall.a, wall.b) <= 0.001 &&
+      pointSegmentDistance(b, wall.a, wall.b) <= 0.001),
+  }))
+}
+
+export function planPlacementError(rect: PlanRect, doc: EditorDocument, thickness: number): string | null {
+  if (rect.w < 2 || rect.d < 2) return '房间最小 2.0 × 2.0 m'
+  const level = doc.levels.find((item) => item.id === doc.activeLevelId)
+  if (!level) return '找不到当前楼层'
+  const entities = Object.values(doc.entities)
+  for (const { a, b, shared } of planSides(rect, level, doc)) {
+    if (shared) continue
+    const check = checkWallPlacement(a, b, thickness, level.id, entities)
+    if (!check.valid) return check.reason
+  }
+  return null
+}
 
 export function createPlanRoom(
   rect: PlanRect,
@@ -151,24 +179,8 @@ export function createPlanRoom(
   options: PlanOptions,
   topLevel: boolean,
 ): Entity[] {
-  const x0 = rect.x - rect.w / 2
-  const x1 = rect.x + rect.w / 2
-  const z0 = rect.z - rect.d / 2
-  const z1 = rect.z + rect.d / 2
-  const existingWalls = Object.values(doc.entities).filter(
-    (entity): entity is WallEntity => entity.kind === 'wall' && entity.levelId === level.id,
-  )
   const createdWalls: WallEntity[] = []
-  const walls = ([
-    [[x0, z0], [x1, z0]],
-    [[x1, z0], [x1, z1]],
-    [[x1, z1], [x0, z1]],
-    [[x0, z1], [x0, z0]],
-  ] as [Vec2, Vec2][]).map(([a, b]) => {
-    const shared = existingWalls.find(
-      (wall) =>
-        (near(a, wall.a) && near(b, wall.b)) || (near(a, wall.b) && near(b, wall.a)),
-    )
+  const walls = planSides(rect, level, doc).map(({ a, b, shared }) => {
     if (shared) return shared
     const wall = makeWall(level.id, a, b, defaults)
     createdWalls.push(wall)
@@ -212,8 +224,8 @@ export function createPlanRoom(
     (entity) =>
       entity.kind === 'slab' &&
       entity.levelId === level.id &&
-      Math.abs(entity.x - rect.x) < 0.25 &&
-      Math.abs(entity.z - rect.z) < 0.25,
+      Math.abs(entity.x - rect.x) < 0.001 &&
+      Math.abs(entity.z - rect.z) < 0.001,
   )
   if (options.autoSlab && !duplicateSlab) entities.push(makeSlab(level.id, rect, defaults))
   if (options.autoRoof && topLevel) {
@@ -221,8 +233,8 @@ export function createPlanRoom(
       (entity) =>
         entity.kind === 'roof' &&
         entity.levelId === level.id &&
-        Math.abs(entity.x - rect.x) < 0.25 &&
-        Math.abs(entity.z - rect.z) < 0.25,
+        Math.abs(entity.x - rect.x) < 0.001 &&
+        Math.abs(entity.z - rect.z) < 0.001,
     )
     if (!duplicateRoof) entities.push(makeRoof(level.id, level.elevation, rect, defaults))
   }
@@ -247,7 +259,7 @@ export function completeLevelRooms(
   const walls = entities.filter(
     (entity): entity is WallEntity => entity.kind === 'wall' && entity.levelId === levelId,
   )
-  const rooms = detectRooms(walls)
+  const rooms = levelRooms(doc, levelId)
   if (rooms.length === 0) return result
   const topLevel = isTopLevel(doc, levelId)
   const slabs = entities.filter(
@@ -365,10 +377,7 @@ export function roomCompletionSummary(result: RoomCompletion): string {
 }
 
 export function detectedRoomCount(doc: EditorDocument, levelId: string): number {
-  const walls = Object.values(doc.entities).filter(
-    (entity): entity is WallEntity => entity.kind === 'wall' && entity.levelId === levelId,
-  )
-  return detectRooms(walls).length
+  return levelRooms(doc, levelId).length
 }
 
 export type { DetectedRoom }

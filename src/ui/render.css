@@ -1,0 +1,35 @@
+.render-dialog {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 0;
+  width: min(1280px,94vw); height: min(850px,91vh); box-shadow: 0 16px 60px #0009;
+  line-height: 1.5; font-size: 13px; white-space: normal;
+}
+.render-dialog::backdrop { background: #0009; }
+.render-header, .render-toolbar, .render-dialog button, .render-controls label, .render-caption { display: flex; align-items: center; gap: 9px; }
+.render-header { height: 46px; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); }
+.render-header span, .render-caption, .render-controls p, .render-controls small { color: var(--muted-2); font-size: 12px; }
+.render-dialog button { height: 30px; padding: 0 10px; justify-content: center; border: 1px solid transparent; }
+.render-dialog button:hover:enabled, .render-toolbar button[aria-pressed=true] { background: var(--panel-3); border-color: var(--border); }
+.render-header button, .render-toolbar button:last-child { margin-left: auto; }
+.render-layout { height: calc(100% - 46px); display: grid; grid-template-columns: minmax(0,1fr) 267px; grid-template-rows: minmax(0,1fr); }
+.render-stage { display: grid; grid-template-rows: 41px minmax(0,1fr) 39px; grid-template-columns: minmax(0,1fr); }
+.render-image { background: #121212; display: flex; overflow: auto; }
+.render-image img { display: block; width: 100%; height: 100%; object-fit: contain; margin: auto; }
+.render-image.native img { width: auto; height: auto; flex: none; }
+.render-toolbar, .render-caption { padding: 0 12px; font-size: 12px; }
+.render-caption { font-variant-numeric: tabular-nums; }
+.render-caption progress { margin-left: auto; height: 5px; accent-color: white; }
+.render-controls { padding: 18px; border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: auto; }
+.render-controls fieldset { margin: 0; border: 0; padding: 0; }
+.render-controls fieldset:disabled { opacity: 0.62; }
+.render-controls h3 { margin: 0 0 13px; font-size: 13px; }
+.render-controls fieldset h3 { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-soft); }
+.render-controls label { justify-content: space-between; margin: 10px 0; font-size: 12px; color: var(--muted); }
+.render-controls select { width: 142px; height: 31px; color: var(--text); padding: 0 7px; background: var(--field); border: 1px solid var(--border); }
+.render-controls input { width: 100%; height: 12px; margin: 0; accent-color: white; }
+.render-controls p { margin: 8px 0; line-height: 1.8; overflow-wrap: anywhere; }
+.render-controls p[role=alert] { color: white; }
+.render-actions { display: grid; gap: 8px; padding-top: 18px; margin-top: auto; }
+.render-actions button { height: 36px; border-color: var(--border); }
+.render-actions button.start:enabled { background: var(--text); color: var(--field); }
+.render-dialog .render-actions button.start:enabled:hover { background: #ccc; }
+@media (max-width: 1280px) { .render-launch span { display: none; } }

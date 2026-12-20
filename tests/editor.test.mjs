@@ -1,0 +1,843 @@
+import { after, beforeEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+import * as THREE from 'three'
+
+// Use the same module transforms as the app, including import.meta.glob in the catalog.
+const vite = await createServer({
+  configFile: false,
+  appType: 'custom',
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+})
+after(() => vite.close())
+const load = (name) => vite.ssrLoadModule('/src/' + name + '.ts')
+const { useEditor } = await load('editor/store')
+const { snapValue, dist2, pathCenterlinesCross, distanceToPathCenter } = await load('editor/geom')
+const { parseValue, draftPoint, wallAngle, endPoint } = await load('editor/precision')
+const { detectRooms } = await load('editor/builders/rooms')
+const { checkWallPlacement, checkWallEdit, checkOpeningPlacement } = await load('editor/validation')
+const { checkSlabHoles, moveSlabHoles } = await load('editor/builders/slabs')
+const { buildRoof, roofRise } = await load('editor/builders/roofs')
+const { cutFloorOpening } = await load('editor/slabHoles')
+const { createBuildingEntity, interiorToWorld, worldToInterior } = await load('editor/buildings')
+const { createPlanRoom, planPlacementError } = await load('editor/plan')
+const { createSampleDocument, SAMPLE_VIEW } = await load('editor/sample')
+const { getProjectPayload, parseProjectText, isValidDocument, readAutosave, writeAutosave, clearAutosave } = await load('editor/fileIO')
+const { executePlan } = await load('ai/executor')
+const { runMcpTool, MCP_TOOLS } = await load('mcp/tools')
+const { planCorners } = await load('editor/planSize')
+const { objectSize } = await load('editor/objectSize')
+const { onWorktop, checkObjectPlacement, objectOBB } = await load('editor/validation')
+const { CATALOG_MODELS, MODEL_MAP, getModel, getModelFootprints } = await load('models/registry')
+const { cyclesPacket, renderSize } = await load('editor/cycles')
+const { easedBox } = await load('models/profiles')
+const { DOOR_STYLES, WINDOW_STYLES, ROOF_STYLES, VISUAL_STYLES, hasLinework, usesDepthPass, windowPaneCount } = await load('editor/types')
+const { buildModelTemplate, createModelObject, disposeModelCache } = await load('models/kit')
+const { surfaceSnap, spatialDistance } = await load('editor/measure')
+const { wallJoints, squareEnds } = await load('editor/wallJoints')
+const { wallSection, SectionCaps } = await load('editor/section')
+const { buildWall } = await load('editor/builders/walls')
+const { buildExportScene } = await load('editor/fileIO')
+
+const get = useEditor.getState
+const initial = get()
+beforeEach(() => useEditor.setState(initial, true))
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, actual + ' != ' + expected)
+const levelId = 'level-0'
+const wall = (id, a, b) => ({ id, kind: 'wall', a, b, levelId, height: 3.2, thickness: 0.16, color: '#ffffff' })
+const box = [wall('a', [0, 0], [6, 0]), wall('b', [6, 0], [6, 4]), wall('c', [6, 4], [0, 4]), wall('d', [0, 4], [0, 0])]
+const door = { id: 'door', kind: 'opening', type: 'door', wallId: 'a', width: 1, height: 2.1, offset: 2, sill: 0, style: 'single' }
+const hole = { id: 'h', x: 2, z: 1, w: 1.6, d: 0.6, rot: Math.PI / 6 }
+const slab = { id: 's', kind: 'slab', levelId, x: 0, z: 0, w: 8, d: 6, rot: 0, thickness: 0.2, style: 'tile', holes: [hole] }
+
+test('wall cuts respect sill, head, mitres and the active storey', () => {
+  const window = { ...door, type: 'window', id: 'w', offset: 4, sill: 0.9, width: 1.4, height: 1.5 }
+  const area = y => {
+    const mesh = wallSection(box[0], squareEnds, [window, door, { ...door, wallId: 'b', offset: 5 }], y)
+    let sum = 0
+    for (let i = 0; i < mesh.length; i += 9) {
+      const [x,,z, u,,v, a,,b] = mesh.slice(i, i+9)
+      sum += Math.abs((u-x)*(b-z) - (a-x)*(v-z))/2
+    }
+    return sum
+  }
+  near(area(0.5), 5 * 0.16)
+  near(area(1.2), 3.6 * 0.16)
+  near(area(2.2), 4.6 * 0.16)
+  near(area(2.6), 6 * 0.16)
+  near(area(3.2), 0)
+  const caps = new SectionCaps()
+  const above = { ...box[1], id: 'upper', levelId: 'upper' }
+  const entities = Object.fromEntries([...box, above, door, window].map(e => [e.id, e]))
+  const joints = wallJoints(Object.values(entities))
+  caps.update(entities, joints, levelId, 0, 1.2)
+  assert.equal(caps.children.length, 4)
+  const first = caps.children.find(c => c.userData.entityId === 'a')
+  const attr = first.geometry.getAttribute('position')
+  assert.equal(attr.count, 18)
+  assert.equal(attr.getX(0), Math.fround(-0.08))
+  assert.equal(attr.getX(1), Math.fround(0.08))
+  caps.update(entities, joints, 'upper', 3.2, 0.943)
+  near(caps.plane.constant, 4.143)
+  assert.deepEqual(caps.children.map(c => c.userData.entityId), ['upper'])
+  caps.dispose()
+  assert.equal(caps.children.length, 0)
+})
+
+test('tools reveal hidden geometry without adding edits to the history', () => {
+  get().patchSettings({sectionHeight:1.2})
+  get().setTool('wall')
+  assert.equal(get().settings.sectionHeight,1.2)
+  get().setTool('roof')
+  assert.equal(get().settings.sectionHeight,null)
+  get().patchSettings({sectionHeight:0.943})
+  get().setPathType('road')
+  assert.equal(get().settings.sectionHeight,null)
+  get().setTool('slab')
+  get().patchSettings({sectionHeight:1.2, planMode:true, planSite:false})
+  get().setSlabStyle('deck')
+  assert.equal(get().settings.planSite,true)
+  assert.equal(get().settings.sectionHeight,null)
+  assert.equal(get().past.length,0)
+  assert.equal(get().dirty,false)
+})
+
+test('metric inputs and symmetric nearest grid points', () => {
+  for (const raw of ['4321', '4.321m', '4321 mm', '432,1厘米', '4.321 米']) assert.equal(parseValue(raw, 'mm'), 4.321)
+  for (const value of ['', 'm', '1+2', '3 km', 'NaN']) assert.equal(parseValue(value, 'm'), null)
+  for (const sign of [-1, 1]) near(snapValue(sign * 1.005, 0.01), sign * 1.01)
+  assert.deepEqual(draftPoint([3.4561, -2.2116], undefined, get().settings, true).point, [3.456, -2.212])
+})
+
+test('constrained diagonal preserves exact length independently of grid endpoints', () => {
+  const a = [-0.052, 1.111]
+  const b = endPoint(a, 4.321, 45)
+  near(dist2(a, b), 4.321)
+  near(wallAngle(a, b), 45)
+  const { point } = draftPoint(b, a, get().settings, false)
+  near(dist2(a, point), 4.32)
+  near(wallAngle(a, point), 45)
+})
+
+test('room faces exclude exterior, preserve shared walls, and split crossing partitions', () => {
+  assert.deepEqual(detectRooms(box).map((r) => r.area), [24])
+  const x = wall('x', [3, 0], [3, 4]), y = wall('y', [0, 2], [6, 2])
+  assert.deepEqual(detectRooms([...box, x]).map((r) => r.area), [12, 12])
+  assert.deepEqual(detectRooms([...box, x, y]).map((r) => r.area), [6, 6, 6, 6])
+  const [room] = detectRooms([...box, wall('spur', [2, 4], [2, 1])])
+  near(room.area, 24)
+  assert.ok(!room.wallIds.includes('spur'))
+  assert.equal(detectRooms([...box.slice(0, 3), { ...box[3], b: [0, 0.005] }]).length, 0)
+})
+
+test('adjacent plans reuse one shared wall and reassign hosted openings on floor copies', () => {
+  for (const x of [0, 6]) {
+    const { doc, toolOptions } = get()
+    get().addEntities(createPlanRoom({x, z: 0, w: 6, d: 4}, doc.levels[0], doc, toolOptions, toolOptions.plan, true))
+  }
+  const walls = Object.values(get().doc.entities).filter((e) => e.kind === 'wall')
+  assert.equal(walls.length, 7)
+  assert.equal(detectRooms(walls).length, 2)
+  assert.ok(get().duplicateLevel(levelId))
+  assert.ok(isValidDocument(get().doc))
+  assert.ok(Object.values(get().doc.entities).some((e) => e.kind === 'opening' && get().doc.entities[e.wallId].levelId === get().doc.activeLevelId))
+})
+
+test('wall overlap uses local orientation, touching ends and perpendicular joints remain valid', () => {
+  const check = (a, b, host) => checkWallPlacement(a, b, 0.16, levelId, [host]).valid
+  assert.ok(!check([6, 3], [6, 1], box[1]))
+  assert.ok(check([6, 4], [6, 7], box[1]))
+  assert.ok(check([2, 0], [2, 1], box[0]))
+  assert.ok(!check([1, 1], [3, 3], wall('diag', [0, 0], [2, 2])))
+})
+
+test('opening clearance is inclusive at its boundary and wall edits preserve hosted openings', () => {
+  const fits = (offset) => checkOpeningPlacement(box[0], offset, 1, 2.1, 0, [door]).valid
+  assert.ok(fits(0.62) && fits(3.1))
+  assert.ok(!fits(0.619) && !fits(3.099))
+  assert.ok(!checkWallEdit({ ...box[0], b: [2.619, 0] }, [door]).valid)
+  assert.ok(checkWallEdit({ ...box[0], b: [2.62, 0] }, [door]).valid)
+  assert.ok(!checkWallEdit({ ...box[0], height: 2.159 }, [door]).valid)
+})
+
+test('path distance and intersections include short crossings between samples and endpoint contact', () => {
+  const path = (...points) => ({ kind: 'path', pathType: 'road', points, width: 3 })
+  const road = path([-200, 0], [200, 0])
+  near(distanceToPathCenter(3.471, 0.123, road), 0.123)
+  assert.ok(pathCenterlinesCross(road, path([3.471, -1], [3.471, 1])))
+  assert.ok(pathCenterlinesCross(road, path([200, 0], [230, 4])))
+  assert.ok(!pathCenterlinesCross(road, path([-3, 0.001], [3, 0.001])))
+})
+
+test('hip roof pitch uses its short span for either ridge orientation', () => {
+  for (const [w, d] of [[6, 12], [12, 6], [6, 6]]) near(roofRise({style: 'hip', pitch: 45, w, d}), 3)
+})
+
+test('rigid slab transforms preserve holes and prevent intersections', () => {
+  const moved = { ...slab, x: 3, z: 5, rot: Math.PI / 2 }
+  const [h] = moveSlabHoles(slab, moved)
+  near(h.x, 4); near(h.z, 3); near(h.rot, hole.rot + Math.PI / 2)
+  assert.equal(checkSlabHoles({ ...moved, holes: [h] }), null)
+  assert.ok(checkSlabHoles({ ...slab, holes: [hole, { ...hole, id: 'h2', rot: -hole.rot }] }))
+  get().addEntity(slab)
+  get().updateEntity('s', { x: 3, z: 5, rot: Math.PI / 2 }, true)
+  assert.deepEqual(get().doc.entities.s.holes, [h])
+  get().undo()
+  assert.deepEqual(get().doc.entities.s.holes, [hole])
+})
+
+test('multi-floor cutting skips absent slabs and rejects partial overlap without losing old holes', () => {
+  get().addLevel()
+  const above = get().doc.activeLevelId
+  get().addEntity({...slab, levelId: above})
+  get().addLevel()
+  const cut = (x, z) => cutFloorOpening({x, z, width: 1.1, depth: 1, fromLevelId: levelId, allAbove: true})
+  assert.ok(cut(2.5, 1).error)
+  assert.deepEqual(get().doc.entities.s.holes, [hole])
+  assert.deepEqual(cut(-2, 1).levels, [above])
+  assert.equal(get().doc.entities.s.holes.length, 2)
+  get().undo()
+  assert.equal(get().doc.entities.s.holes.length, 1)
+})
+
+test('rotated building interior round trip includes hole transforms and elevations', () => {
+  const building = createBuildingEntity('villa', levelId, 13, -6, 0.82)
+  const inside = building.interior
+  inside.entities.s = {...slab, levelId: inside.levels[0].id}
+  inside.entityOrder.push('s')
+  const world = interiorToWorld(inside, building, 5, [])
+  assert.ok(isValidDocument(world))
+  assert.notEqual(world.entities.s.holes[0].x, hole.x)
+  const local = worldToInterior(world, building, 5)
+  for (const key of ['x', 'z', 'rot']) near(local.entities.s.holes[0][key], hole[key])
+  assert.equal(local.levels.length, inside.levels.length)
+  for (const [i, level] of local.levels.entries()) {
+    assert.equal(level.id, inside.levels[i].id)
+    near(level.elevation, inside.levels[i].elevation)
+  }
+})
+
+test('joint edits move adjacent endpoints once and abort atomically if a hosted door would be lost', () => {
+  get().addEntities([...box, { ...door, wallId: 'b', offset: 3 }])
+  const previous = get()
+  assert.ok(get().editWall({ ...box[0], b: [6, 1] }, true))
+  assert.equal(get(), previous)
+  assert.equal(get().editWall({ ...box[0], b: [6.231, 0] }, true), null)
+  assert.deepEqual(get().doc.entities.b.a, [6.231, 0])
+  assert.equal(detectRooms(Object.values(get().doc.entities).filter((e) => e.kind === 'wall')).length, 1)
+  get().undo()
+  assert.deepEqual(get().doc, previous.doc)
+  get().patchSettings({ joinWallEnds: false })
+  get().editWall({ ...box[0], b: [6.231, 0] }, true)
+  assert.deepEqual(get().doc.entities.b.a, [6, 0])
+})
+
+test('a shorter shared wall is reused while partial overlap is rejected before placement', () => {
+  get().addEntities(box)
+  const { doc, toolOptions } = get()
+  const rect = {x: 8, z: 1.5, w: 4, d: 3}
+  assert.equal(planPlacementError(rect, doc, 0.16), null)
+  const added = createPlanRoom(rect, doc.levels[0], doc, toolOptions, toolOptions.plan, true)
+  assert.equal(added.filter((e) => e.kind === 'wall').length, 3)
+  assert.ok(planPlacementError({ ...rect, z: 3.5 }, doc, 0.16))
+})
+
+test('duplicating a building level lifts the roof and preserves project naming', () => {
+  const house = createBuildingEntity('villa', levelId, 0, 0, 0, 'House', 1)
+  get().addEntity(house)
+  get().enterBuilding(house.id)
+  const roof = Object.values(get().doc.entities).find((e) => e.kind === 'roof')
+  assert.ok(get().duplicateLevel(get().doc.activeLevelId))
+  const lifted = get().doc.entities[roof.id]
+  assert.equal(lifted.levelId, get().doc.activeLevelId)
+  near(lifted.eaveY, roof.eaveY + house.floorHeight)
+  get().setProjectName('House 2')
+  const payload = getProjectPayload(null)
+  assert.equal(payload.doc.entities[house.id].name, 'House 2')
+  assert.ok(isValidDocument(payload.doc))
+})
+
+test('wall copies carry hosted openings and undo in a single step', () => {
+  get().addEntities([box[0], door]); get().select('a'); get().duplicateSelected()
+  assert.equal(get().doc.entityOrder.length, 4)
+  assert.ok(Object.values(get().doc.entities).some((e) => e.wallId === get().selectedId))
+  get().undo()
+  assert.deepEqual(get().doc.entityOrder, ['a', 'door'])
+})
+
+test('rename, level elevation and attached roof have coherent undo and redo history', () => {
+  get().loadDocument(createSampleDocument())
+  const original = get().doc
+  const roof = Object.values(original.entities).find((e) => e.kind === 'roof')
+  get().setProjectName('Test'); get().updateLevel(levelId, {elevation: 3.771})
+  near(get().doc.entities[roof.id].eaveY, roof.eaveY + 3.771)
+  get().undo(); get().undo()
+  assert.deepEqual(get().doc, original)
+  get().redo(); assert.equal(get().doc.projectName, 'Test')
+})
+
+test('failed AI plan preserves document and the previous redo branch', () => {
+  get().setProjectName('Redo target'); get().undo()
+  const before = get()
+  const result = executePlan({reply: 'two walls', actions: [
+    {type: 'add_wall', id: 'one', a: [0, 0], b: [6, 0]},
+    {type: 'add_wall', id: 'two', a: [1, 0], b: [5, 0]},
+  ]})
+  assert.equal(result.ok, false)
+  assert.equal(get().doc, before.doc)
+  assert.equal(get().future, before.future)
+  get().redo(); assert.equal(get().doc.projectName, 'Redo target')
+})
+
+test('v1 project validation checks references, order, dimensions and optional camera', () => {
+  get().loadDocument(createSampleDocument())
+  const payload = getProjectPayload({getProjectView: () => SAMPLE_VIEW})
+  assert.deepEqual(parseProjectText(JSON.stringify(payload)), {doc: get().doc, view: SAMPLE_VIEW})
+  assert.equal(parseProjectText(JSON.stringify({...payload, view: {target: [0]}})).view, undefined)
+  for (const breakDoc of [d => d.entityOrder.push(d.entityOrder[0]), d => d.activeLevelId = 'missing',
+    d => d.entities['sample-wall-east'].a = null, d => d.entities['sample-door-south'].wallId = 'missing',
+    d => d.entities['sample-floor-main'].holes = [null], d => d.levels[0].elevation = Infinity]) {
+    const doc = structuredClone(payload.doc)
+    breakDoc(doc)
+    assert.throws(() => parseProjectText(JSON.stringify(doc)))
+  }
+})
+
+test('desktop tool settings retain the existing catalog and reject invalid grid steps', async () => {
+  assert.equal(new Set(MCP_TOOLS.map((t) => t.name)).size, 58)
+  assert.ok((await runMcpTool('set_settings', {lengthUnit: 'mm', gridStepMm: 1})).ok)
+  assert.ok(!(await runMcpTool('set_settings', {gridStepMm: 3})).ok)
+  assert.equal(get().settings.gridStepMm, 1)
+})
+
+test('a moving endpoint can pass another corner without dragging it along', () => {
+  const other = wall('fixed', [7, 0], [7, -2])
+  get().addEntities([box[0], box[1], other])
+  const origin = get().doc
+  for (const x of [7, 8]) {
+    assert.equal(get().editWall({ ...box[0], b: [x, 0] }, x === 7, origin), null)
+  }
+  assert.deepEqual(get().doc.entities.fixed, other)
+  assert.deepEqual(get().doc.entities.b.a, [8, 0])
+  get().undo()
+  assert.deepEqual(get().doc, origin)
+})
+
+test('desktop edits retain joined endpoints and reject cuts through openings without history', async () => {
+  get().addEntities([box[0], box[1], door])
+  const before = get()
+  assert.equal((await runMcpTool('update_entity', { id: 'a', b: [2.1, 0] })).ok, false)
+  assert.equal(get(), before)
+  assert.equal((await runMcpTool('update_entity', { id: 'a', b: [5.832, 0] })).ok, true)
+  assert.deepEqual(get().doc.entities.b.a, [5.832, 0])
+  get().undo()
+  assert.deepEqual(get().doc, before.doc)
+})
+
+test('autosave retains dirty state and preserves unreadable data on quota failure', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const key = 'civitas-studio:autosave:v1'
+  const storage = new Map()
+  let full = false
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (k) => storage.get(k) ?? null,
+    setItem: (k, value) => { if (full) throw Error('quota exceeded'); storage.set(k, value) },
+    removeItem: (k) => storage.delete(k),
+  } })
+  try {
+    get().addEntity(box[0])
+    assert.ok(writeAutosave(null))
+    assert.equal(readAutosave().dirty, true)
+    get().markClean()
+    assert.ok(writeAutosave(null))
+    assert.equal(readAutosave().dirty, false)
+    storage.set(key, JSON.stringify(getProjectPayload(null)))
+    assert.equal(readAutosave().dirty, true)
+    storage.set(key, 'partial backup')
+    full = true
+    assert.equal(readAutosave(), null)
+    full = false
+    assert.equal(writeAutosave(null), false)
+    assert.equal(storage.get(key), 'partial backup')
+    assert.equal(readAutosave(), null)
+    assert.equal(storage.get(key + ':recovery'), 'partial backup')
+    assert.equal(writeAutosave(null), true)
+    storage.set(key, 'another unreadable backup')
+    assert.equal(readAutosave(), null)
+    assert.equal(writeAutosave(null), false)
+    assert.equal(storage.get(key + ':recovery'), 'partial backup')
+  } finally {
+    clearAutosave()
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  }
+})
+
+test('editing plan dimensions respects the fixed endpoint, jamb distances and undo', () => {
+  get().addEntities([...box, door])
+  const change = (id, field, value, fixed = 'a') => get().editDimension(id, field, value, fixed)
+  assert.equal(change('a', 'length', 6.543, 'b'), null)
+  near(get().doc.entities.a.a[0], -0.543)
+  assert.deepEqual(get().doc.entities.a.b, [6, 0])
+  near(get().doc.entities.d.b[0], -0.543)
+  get().undo()
+  assert.equal(change('door', 'startGap', 1.343), null)
+  near(get().doc.entities.door.offset, 1.843)
+  assert.equal(change('door', 'endGap', 1.234), null)
+  near(get().doc.entities.door.offset, 4.266)
+  assert.equal(change('door', 'width', 1.312), null)
+  near(get().doc.entities.door.width, 1.312)
+  near(get().doc.entities.door.offset, 4.266)
+  const before = get()
+  assert.ok(change('door', 'width', 4))
+  assert.ok(change('door', 'endGap', 0.119))
+  assert.ok(change('a', 'length', NaN))
+  assert.equal(get(), before)
+  get().undo()
+  near(get().doc.entities.door.width, 1)
+})
+
+test('roof overhang and level reassignment update geometry with explicit dimensions taking priority', async () => {
+  get().loadDocument(createSampleDocument())
+  const roof = get().doc.entities['sample-roof-main']
+  get().updateEntity(roof.id, {overhang: 0.715}, true)
+  near(get().doc.entities[roof.id].d, roof.d + .43)
+  near(get().doc.entities[roof.id].w, roof.w + .43)
+  get().undo()
+  get().addLevel()
+  const target = get().doc.levels.at(-1)
+  const result = await runMcpTool('update_entity', {id: roof.id, levelId: target.id, overhang: .735, width: 20})
+  assert.ok(result.ok)
+  const changed = get().doc.entities[roof.id]
+  near(changed.w, 20)
+  near(changed.d, roof.d + .47)
+  near(changed.eaveY, target.elevation + roof.eaveY)
+  get().undo()
+  assert.deepEqual(get().doc.entities[roof.id], roof)
+})
+
+test('independent dimensions, elevation, orthographic view and export survive a project round trip', async () => {
+  const island = createSampleDocument().entities['sample-island']
+  get().addEntities([island])
+  const shape = { scaleX: 1.065, scaleZ: 0.8, scaleY: 1.5, offsetY: 0.033 }
+  assert.ok((await runMcpTool('update_entity', {id: island.id, ...shape})).ok)
+  const item = get().doc.entities[island.id]
+  const [x, y, z] = objectSize(item, [1.8, 0.95], 1.442)
+  near(x, 1.917)
+  near(y, 2.163)
+  near(z, 0.76)
+  const view = { ...SAMPLE_VIEW, parallel: true }
+  const file = JSON.stringify(getProjectPayload({getProjectView: () => view}))
+  const loaded = parseProjectText(file)
+  assert.deepEqual(loaded.view, view)
+  loaded.doc.levels[0].elevation = 3.2
+  const root = await buildExportScene(loaded.doc)
+  const mesh = root.getObjectByName('object-' + island.id)
+  near(mesh.position.y, 3.233)
+  assert.deepEqual(mesh.scale.toArray(), [1.065, 1.5, 0.8])
+  for (const face of mesh.children) {
+    for (const name of ['aFinish','aRoughness','aMetalness']) assert.equal(face.geometry.getAttribute(name), undefined)
+    assert.ok(face.geometry.getAttribute('color'))
+  }
+  assert.ok(buildModelTemplate(getModel(island.modelId))[0].geometry.getAttribute('aFinish'))
+  get().undo()
+  assert.deepEqual(get().doc.entities[island.id], island)
+  for (const patch of [{scaleX: 0}, {scaleZ: -1}, {scaleY: null}, {offsetY: '3.2'}]) {
+    const doc = JSON.parse(file).doc
+    Object.assign(doc.entities[island.id], patch)
+    assert.equal(isValidDocument(doc), false)
+  }
+})
+
+test('worktop support accounts for unequal axes, rotation, the sink opening and tap base', () => {
+  const model = getModel('kitchen-island')
+  const base = objectOBB(4, 6, Math.PI / 2, ...model.footprint, 1, {scaleX: 2, scaleZ: 0.8})
+  const fits = (x,z,w) => onWorktop(base, model, objectOBB(4 + z * 0.8, 6 - x * 2, Math.PI / 2, w, 0.04))
+  assert.equal(fits(0.5, 0, 0.4), true)
+  assert.equal(fits(-0.295, -0.158, 0.1), false)
+  assert.equal(fits(-0.295, 0.087, 0.06), false)
+  assert.equal(fits(0.86, 0, 0.2), false)
+  const island = createSampleDocument().entities['sample-island']
+  const place = (x, offsetY) => checkObjectPlacement(getModel('coffee-machine'), x, -2.59, 0, 1,
+    island.levelId, [island], getModelFootprints(), undefined, {offsetY}).valid
+  assert.equal(place(1.07, 0.94), true)
+  assert.equal(place(0.99, 0.94), false)
+  assert.equal(place(1.07, 0.939), false)
+})
+
+test('supported items follow the host across transforms and undo in one operation', async () => {
+  const doc = createSampleDocument()
+  const island = doc.entities['sample-island'], plant = doc.entities['sample-herbs']
+  const floor = { ...plant, id:'floor', x: -2, offsetY:0 }
+  get().addEntities([island, plant, floor])
+  const count = get().past.length
+  const result = await runMcpTool('update_entity', {id:island.id, x:3, z:4, scaleX:1.3, scaleY:1.12, offsetY:0.03, rot:Math.PI/2})
+  assert.ok(result.ok, result.error)
+  const moved = get().doc.entities[plant.id]
+  near(moved.x, 3 + plant.z - island.z)
+  near(moved.z, 4 - (plant.x - island.x)*1.3)
+  near(moved.offsetY, 0.03 + 0.94 * 1.12)
+  near(moved.rot, plant.rot + Math.PI/2)
+  near(moved.scale, plant.scale)
+  assert.deepEqual(get().doc.entities.floor, floor)
+  assert.equal(get().past.length,count+1)
+  get().undo()
+  assert.deepEqual(get().doc.entities[plant.id],plant)
+  assert.deepEqual(get().doc.entities[island.id],island)
+})
+
+test('3D snaps use visible corners and crease midpoints but skip face triangulation', () => {
+  const camera = new THREE.OrthographicCamera(-2, 2, 2, -2, 0.01, 100)
+  camera.position.z = 5
+  camera.updateMatrixWorld()
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(2,2,2))
+  const snap = (x,y,free = false) => {
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(x/2,y/2), camera)
+    return surfaceSnap(ray.intersectObject(cube)[0], camera, 800, 800, free)
+  }
+  assert.equal(snap(0,0).label, '表面')
+  assert.equal(snap(0.995,0.995,true).label, '表面')
+  assert.equal(snap(0.995,0.995).label, '顶点')
+  assert.equal(snap(0,0.995).label, '棱边中点')
+  const edge = snap(-0.435,0.995)
+  assert.equal(edge.label, '棱边')
+  near(edge.point.x,-0.435)
+  near(edge.point.y,1)
+  assert.equal(spatialDistance(snap(0,0.995).point, snap(0.995,0.995).point, 'mm'),
+    '1000 mm · ΔX 1000 mm · ΔY 0 mm · ΔZ 0 mm')
+  cube.geometry.dispose()
+  cube.material.dispose()
+})
+
+test('wall corner mitres meet on both faces, partitions stop at tees, isolated lengths remain exact', () => {
+  const partition = wall('tee', [3,0], [3,4])
+  const joints = wallJoints([...box, partition])
+  assert.deepEqual(joints.get('a'), [-0.08, 0.08, 0.08, -0.08])
+  assert.deepEqual(joints.get('tee'), [0.08, 0.08, -0.08, -0.08])
+  const standalone = new THREE.Box3().setFromObject(buildWall(box[0], [], 0))
+  near(standalone.max.x - standalone.min.x, 6)
+  const thick = { ...box[1], thickness: 0.24 }
+  const corner = wallJoints([box[0], thick])
+  near(corner.get('a')[2], 0.12)
+  near(corner.get('b')[0], -0.08)
+  assert.deepEqual(wallJoints([box[0], {...thick, levelId: 'above'}]).get('a'), [0,0,0,0])
+  const diagonal = wall('diagonal', [6,0], [8,2])
+  const mitre = wallJoints([box[0], diagonal])
+  near(mitre.get('a')[2], 0.08 * Math.tan(Math.PI / 8))
+  near(mitre.get('diagonal')[0], -mitre.get('a')[2])
+})
+
+test('continuous wall solids have paired edges, true jambs and the expected net volume', () => {
+  const win = { ...door, id: 'w', type: 'window', sill: 0.8, offset: 4.5, width: 1.8, height: 1.4 }
+  const group = buildWall(box[0], [door,win], 0, wallJoints(box).get('a'))
+  const mesh = group.children.find(m => m.material.color.getHex() === 0xffffff)
+  const p = mesh.geometry.getAttribute('position')
+  const edges = new Map()
+  let volume = 0
+  for (let i = 0; i < p.count; i += 3) {
+    const tri = [0,1,2].map(j => new THREE.Vector3().fromBufferAttribute(p, i+j))
+    volume += tri[0].dot(tri[1].clone().cross(tri[2])) / 6
+    for (let j=0; j<3; j++) {
+      const a = tri[j].toArray().join(), b = tri[(j+1)%3].toArray().join()
+      const key = [a,b].sort().join('/')
+      if (!edges.has(key)) edges.set(key,[])
+      edges.get(key).push(a < b ? 1 : -1)
+    }
+  }
+  for (const directions of edges.values()) assert.deepEqual(directions.sort(),[-1,1])
+  assert.ok(Math.abs(volume - (6 * 3.2 - 2.1 - 1.8 * 1.4) * 0.16) < 1e-6)
+  const ray = (x,y) => new THREE.Raycaster(new THREE.Vector3(x,y,1), new THREE.Vector3(0,0,-1)).intersectObject(mesh)
+  assert.equal(ray(4.5,1.5).length,0)
+  assert.equal(ray(2,1).length,0)
+  assert.equal(ray(4.5,0.3).length,1)
+  assert.equal(ray(2,2.6).length,1)
+  for (const child of group.children) child.geometry.dispose()
+})
+
+test('sliding leaves stay within their double track and clear the opening in both directions', () => {
+  for (const angle of [-135, 0, 135]) {
+    const group = buildWall(box[0], [{...door, width: 1.8, style: 'sliding', openAngle: angle}], 0)
+    const glass = group.children.find(m => m.material.transparent)
+    const bounds = new THREE.Box3().setFromObject(glass)
+    assert.ok(bounds.min.x >= 1.1 && bounds.max.x <= 2.9)
+    assert.ok(Math.max(-bounds.min.z,bounds.max.z) < 0.08)
+    assert.ok(angle === 0 ? bounds.max.x - bounds.min.x > 1.6 : bounds.max.x - bounds.min.x < 1)
+  }
+})
+
+test('local plan dimensions retain a rotated object centre, height and untouched axes', () => {
+  const item = { ...createSampleDocument().entities['sample-sofa'], rot: -2.8, scale:0.7, scaleY:1.3, offsetY:0.023 }
+  get().addEntity(item)
+  for (const [field,value] of [['sizeX',1.912],['sizeZ',1.033]]) {
+    assert.equal(get().editDimension(item.id,field,value),null)
+  }
+  const changed = get().doc.entities[item.id]
+  const [a,b,c] = planCorners(get().doc,changed)
+  near(dist2(a,b),1.912)
+  near(dist2(b,c),1.033)
+  near((a[0]+c[0])/2,item.x)
+  near((a[1]+c[1])/2,item.z)
+  near(b[1]-a[1],-Math.sin(item.rot)*1.912)
+  for (const key of ['rot','scale','scaleY','offsetY']) near(changed[key],item[key])
+  get().undo()
+  assert.equal(get().doc.entities[item.id].scaleZ,undefined)
+  get().undo()
+  assert.deepEqual(get().doc.entities[item.id],item)
+})
+
+test('slab dimensions and worktop support reject an invalid shrink before history changes', () => {
+  const doc = createSampleDocument()
+  const island = doc.entities['sample-island'], plant = doc.entities['sample-herbs']
+  get().addEntities([island,plant,slab])
+  const original = get().doc, history = get().past.length
+  assert.match(get().editDimension('s','sizeX',3),/洞口/)
+  assert.match(get().editDimension(island.id,'sizeX',0.3),/台面/)
+  assert.match(get().editDimension(plant.id,'sizeX',1.2),/台面/)
+  assert.equal(get().past.length,history)
+  assert.equal(get().doc,original)
+  assert.equal(get().editDimension(island.id,'sizeX',2.034),null)
+  near(get().doc.entities[plant.id].x, island.x + (plant.x-island.x)*2.034/1.8)
+  get().undo()
+  assert.deepEqual(get().doc.entities[plant.id],plant)
+  assert.equal(get().editDimension('s','sizeZ',7.123),null)
+  near(get().doc.entities.s.d,7.123)
+  assert.deepEqual(get().doc.entities.s.holes,slab.holes)
+})
+
+test('perspective snap respects screen position on a foreshortened crease', () => {
+  const camera = new THREE.PerspectiveCamera(42, 1.6, 0.01, 100)
+  camera.position.set(3,3,4)
+  camera.lookAt(0,0,0)
+  camera.updateMatrixWorld()
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(2,2,2))
+  const projected = new THREE.Vector3(-0.36,1,1).project(camera)
+  const ray = new THREE.Raycaster()
+  ray.setFromCamera(new THREE.Vector2(projected.x,projected.y),camera)
+  const snap = surfaceSnap(ray.intersectObject(cube)[0],camera,1200,750)
+  assert.equal(snap.label,'棱边')
+  near(snap.point.x,-0.36)
+  near(snap.point.y,1)
+  near(snap.point.z,1)
+  cube.geometry.dispose()
+  cube.material.dispose()
+})
+
+test('floor plans reveal the site for paths or outdoor components and clear hidden selections', async () => {
+  const doc = createSampleDocument()
+  get().addEntities(Object.values(doc.entities))
+  get().patchSettings({planMode:true})
+  assert.equal(get().settings.planSite,false)
+  get().setPathType('road')
+  assert.equal(get().settings.planSite,true)
+  get().patchSettings({planSite:false})
+  assert.equal(get().tool,'select')
+  get().setActiveModel('tree-oak')
+  assert.equal(get().settings.planSite,true)
+  get().setTool('select')
+  get().select('sample-road')
+  assert.ok((await runMcpTool('set_settings',{planSite:false,visualStyle:'graphite'})).ok)
+  assert.equal(get().selectedId,null)
+  assert.equal(get().settings.planSite,false)
+  get().select('sample-deck')
+  assert.equal(get().settings.planSite,true)
+})
+
+test('door hardware follows hinge rotation and a raised sill offsets both faces', () => {
+  for (const hinge of ['left','right']) {
+    for (const style of ['single','double']) {
+      const panel = buildWall(box[0],[{...door,hinge,style,openAngle:90,sill:0.42}],0)
+      const metal = panel.children.find(child => child.material.metalness > 0.2)
+      const bounds = new THREE.Box3().setFromObject(metal)
+      assert.ok(bounds.min.y > 0.42 && bounds.max.y < 2.52)
+      assert.ok(bounds.min.z < (style === 'single' ? -0.75 : -0.32))
+      for (const m of panel.children) m.geometry.dispose()
+    }
+  }
+})
+
+test('linework presets validate weights without applying a partial settings patch', async () => {
+  assert.ok((await runMcpTool('set_settings', {visualStyle: 'hiddenLine', lineWeight: 1.65})).ok)
+  for (const args of [{visualStyle:'architectural', lineWeight: 4}, {visualStyle:'unknown', lineWeight:1}]) {
+    assert.equal((await runMcpTool('set_settings', args)).ok, false)
+    assert.equal(get().settings.visualStyle, 'hiddenLine')
+    assert.equal(get().settings.lineWeight, 1.65)
+  }
+})
+
+test('all built-in models generate nonempty geometry and aligned finite material attributes', () => {
+  assert.equal(CATALOG_MODELS.length, MODEL_MAP.size)
+  assert.ok(MODEL_MAP.has('wall-cabinets'))
+  assert.ok(CATALOG_MODELS.length >= 216)
+  assert.ok(new Set(CATALOG_MODELS.map(m=>m.category)).size >= 13)
+  const a = new THREE.Vector3(), b = a.clone(), c = a.clone()
+  try {
+    for (const model of CATALOG_MODELS) {
+      const parts = buildModelTemplate(model)
+      assert.ok(parts.length, model.id)
+      assert.ok([...model.footprint, model.height].every(n => Number.isFinite(n) && n > 0), model.id)
+      for (const {geometry} of parts) {
+        const count = geometry.getAttribute('position').count
+        assert.ok(count > 0 && count % 3 === 0, model.id)
+        const position = geometry.getAttribute('position')
+        const at = (p,i) => p.fromBufferAttribute(position,geometry.index?.getX(i) ?? i)
+        for (let i=0; i<(geometry.index?.count ?? count); i+=3) {
+          at(a,i)
+          at(b,i+1).sub(a)
+          at(c,i+2).sub(a)
+          if (!(b.cross(c).lengthSq() > 1e-20)) assert.fail(model.id+' degenerate triangle '+i/3)
+        }
+        for (const attr of ['position','normal','aFinish','color','aRoughness','aMetalness']) {
+          const data = geometry.getAttribute(attr)
+          assert.equal(data.count, count, model.id + ' ' + attr)
+          assert.ok(data.array.every(Number.isFinite), model.id + ' ' + attr)
+        }
+      }
+    }
+  } finally {
+    disposeModelCache()
+  }
+})
+
+test('eased edges preserve overall dimensions, unit normals and outward winding on every patch', () => {
+  const g = easedBox([2,0.02,1],0.0015)
+  g.computeBoundingBox()
+  const size = g.boundingBox.getSize(new THREE.Vector3())
+  assert.ok(size.distanceTo(new THREE.Vector3(2,0.02,1)) < 1e-8)
+  assert.equal(g.index.count,44*3)
+  const vertex = (i,attr) => new THREE.Vector3().fromBufferAttribute(g.getAttribute(attr),g.index.getX(i))
+  for (let i=0; i<g.index.count; i+=3) {
+    const a = vertex(i,'position')
+    const cross = vertex(i+1,'position').sub(a).cross(vertex(i+2,'position').sub(a)).normalize()
+    assert.ok(cross.dot(a)>0,'inward triangle '+i/3)
+    for (let j=i; j<i+3; j++) {
+      const normal = vertex(j,'normal')
+      near(normal.length(),1)
+      assert.ok(cross.dot(normal)>0)
+    }
+  }
+  g.dispose()
+})
+
+test('ceramic bowls have recessed floors and the outdoor polygonal roofs retain their outlines', () => {
+  for (const [id,x,z,y] of [['bathtub',0,0,0.098],['freestanding-bathtub',0,-0.01,0.116],
+    ['pedestal-sink',0.06,0.02,0.722],['double-vanity',0.61,0.03,0.839],
+    ['vanity-mirror',0.06,0.04,0.858],['laundry-sink',0,0,0.804]]) {
+    const model = createModelObject(getModel(id))
+    const ray = new THREE.Raycaster(new THREE.Vector3(x,2,z),new THREE.Vector3(0,-1,0))
+    const [hit] = ray.intersectObject(model)
+    assert.ok(hit && Math.abs(hit.point.y-y)<0.004,id+' floor '+hit?.point.y)
+  }
+  for (const [id,sides,radius] of [['gazebo',4,Math.SQRT2*1.6],['patio-umbrella',8,0.95]]) {
+    const def = getModel(id)
+    const canopy = def.parts.find(p=>p.shape==='cyl' && p.opts?.polygonal)
+    assert.equal(canopy.seg,sides)
+    near(canopy.rBottom,radius)
+    const bounds = new THREE.Box3().setFromObject(createModelObject(def))
+    assert.ok(bounds.max.x >= def.footprint[0]/2 - 0.025)
+  }
+})
+
+test('all door, window and roof choices construct finite geometry', () => {
+  const check = (group,id) => {
+    const bounds = new THREE.Box3().setFromObject(group)
+    assert.ok(!bounds.isEmpty() && bounds.getSize(new THREE.Vector3()).toArray().every(Number.isFinite),id)
+    group.traverse(m=>m.geometry?.dispose())
+  }
+  for (const op of [...DOOR_STYLES, ...WINDOW_STYLES]) {
+    const type = WINDOW_STYLES.includes(op) ? 'window' : 'door'
+    if (type === 'window') assert.equal(windowPaneCount(op.id),op.panes)
+    check(buildWall(box[0],[{ ...door,type,style:op.id,width:op.width,height:op.height,sill:op.sill??0 }],0),op.id)
+  }
+  const roof = createSampleDocument().entities['sample-roof-main']
+  for (const {id} of ROOF_STYLES) check(buildRoof({...roof,style:id}),id)
+})
+
+const options = { longEdge:1920, lighting:'interior', samples:64, exposure:0, device:'auto' }
+function decodePacket(packet) {
+  const length = new DataView(packet.buffer).getUint32(0,true)
+  const header = JSON.parse(new TextDecoder().decode(packet.subarray(4,4+length)))
+  for (const mesh of header.meshes) {
+    for (const key of ['position','normal','index','paint','uv','slots']) if (mesh[key]) {
+      const [start,size] = mesh[key]
+      assert.ok(start>=0 && size>0 && start+size<=packet.byteLength-4-length,key)
+    }
+  }
+  return header
+}
+
+test('Cycles preserves camera framing, visibility, materials and instanced world transforms', () => {
+  const camera = new THREE.PerspectiveCamera(54,16/9,0.01,200)
+  camera.position.set(1,2,3)
+  const model = createModelObject(getModel('kitchen-island'))
+  const root = new THREE.Group()
+  const copy = model.clone()
+  copy.position.x = 3
+  root.position.x = 6
+  const hidden = model.clone()
+  hidden.visible = false
+  root.add(model,copy,hidden)
+  const packet = decodePacket(cyclesPacket(camera,[root],true,options))
+  assert.equal(packet.width,1920)
+  assert.equal(packet.height,1080)
+  assert.equal(packet.camera.parallel,false)
+  near(packet.camera.span,2*Math.tan(54*Math.PI/360)*16/9)
+  assert.equal(packet.meshes.length,model.children.length)
+  assert.equal(packet.instances.length,2*model.children.length)
+  assert.deepEqual([...new Set(packet.instances.map(p=>p.matrix[12]))],[6,9])
+  const materials = packet.meshes.flatMap(m=>m.surfaces)
+  assert.ok(materials.some(m=>m.finish===4 && m.rough<0.3))
+  assert.ok(materials.some(m=>m.finish===7 && m.metal>0.8))
+  const ortho = new THREE.OrthographicCamera(-4,4,6,-6,0.01,500)
+  ortho.zoom = 2
+  ortho.updateProjectionMatrix()
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial(),2)
+  mesh.setMatrixAt(1,new THREE.Matrix4().makeTranslation(0,1,7))
+  const second = decodePacket(cyclesPacket(ortho,[mesh],false,options))
+  assert.equal(second.camera.parallel,true)
+  assert.equal(second.camera.span,4)
+  assert.deepEqual([second.width,second.height],[1280,1920])
+  assert.equal(second.instances[1].matrix[14],7)
+  assert.equal(second.meshes.length,1)
+  assert.equal(second.meshes[0].index[1],36*4)
+  assert.throws(()=>cyclesPacket(ortho,[],false,options),/没有可渲染/)
+  assert.deepEqual(renderSize(1,3840),{width:3840,height:3840})
+})
+
+test('drawing styles expose line weights and use the depth pass',()=>{
+  for(const style of ['architectural','graphite','hiddenLine','blueprint','mono']) {
+    assert.ok(hasLinework(style))
+    assert.ok(usesDepthPass(style))
+  }
+  for(const style of ['clay','studio']) {
+    assert.ok(usesDepthPass(style))
+    assert.equal(hasLinework(style),false)
+  }
+})
+
+test('every viewport mode can be selected through the editor API',async()=>{
+  assert.ok(Object.keys(VISUAL_STYLES).length>=9)
+  for(const visualStyle of Object.keys(VISUAL_STYLES)) {
+    assert.equal((await runMcpTool('set_settings',{visualStyle})).ok,true)
+    assert.equal(get().settings.visualStyle,visualStyle)
+  }
+})
+
+test('Cycles skips hidden material groups, respects draw ranges, and retains visible child meshes', () => {
+  const camera = new THREE.PerspectiveCamera()
+  const geo = new THREE.BoxGeometry()
+  geo.setDrawRange(6,18)
+  const materials = Array.from({length:6},()=>new THREE.MeshStandardMaterial())
+  materials[2].visible = false
+  const root = new THREE.Mesh(geo,materials)
+  const omitted = new THREE.Mesh(geo,materials[2])
+  const child = new THREE.Mesh(new THREE.BoxGeometry(),materials[0])
+  omitted.add(child)
+  root.add(omitted)
+  const packet = decodePacket(cyclesPacket(camera,[root],false,options))
+  assert.equal(packet.meshes.length,2)
+  assert.equal(packet.meshes[0].slots[1],4*2)
+  assert.equal(packet.meshes[0].index[1],4*3*4)
+  assert.equal(packet.meshes[1].index[1],36*4)
+})

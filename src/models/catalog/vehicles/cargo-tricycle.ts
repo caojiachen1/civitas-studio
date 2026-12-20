@@ -87,7 +87,7 @@ export default defineModel({
     box(0.3, 0.1, 0.02, 0, 0.68, -1.18, C.white),
     box(0.4, 0.3, 0.32, 0, 0.49, -0.3, dark, { mat: 'metal' }),
     cyl(0.09, 0.09, 0.16, 0, 0.27, -0.62, dark, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 14),
-    cyl(0.011, 0.011, 0.45, -0.12, 0.21, 0.28, dark, { mat: 'metal', rot: [0, 0, -0.4] }, 8),
+    cyl(0.011, 0.011, 0.45, -0.12, 0.2116, 0.28, dark, { mat: 'metal', rot: [0, 0, -0.4] }, 8),
     // canvas load straps with steel buckles
     box(0.98, 0.018, 0.04, 0, 0.99, -0.35, '#8a7a5c', { mat: 'fabric' }),
     box(0.06, 0.03, 0.055, 0.3, 0.995, -0.35, C.steel, { mat: 'metal' }),

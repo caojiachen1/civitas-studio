@@ -24,6 +24,9 @@ for (const x of [-SX, SX]) {
 }
 for (let i = 1; i <= 10; i++) {
   const y = i * 0.3
+  for (const side of [-1,1]) {
+    parts.push(cyl(0.019,0.019,0.012,side*(SX-0.03),y,Z_STR,C.graphite,{mat:'metal',rot:[0,0,Math.PI/2]}))
+  }
   parts.push(cyl(0.011, 0.011, SW + 0.02, 0, y, Z_STR, C.steel, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 8))
 }
 
@@ -31,6 +34,9 @@ for (let i = 1; i <= 10; i++) {
 for (const y of [0.5, 1.7, 2.9]) {
   parts.push(box(0.5, 0.12, 0.02, 0, y, Z_WALL, C.graphite, { mat: 'metal' }))
   for (const x of [-SX, SX]) {
+    for (const dy of [-0.033,0.033]) {
+      parts.push(cyl(0.012,0.012,0.011,x*0.74,y+dy,Z_WALL+0.015,C.steel,{mat:'metal',rot:[Math.PI/2,0,0]},6))
+    }
     parts.push(box(0.04, 0.04, 0.07, x, y, Z_WALL + 0.045, C.steel, { mat: 'metal' }))
   }
 }

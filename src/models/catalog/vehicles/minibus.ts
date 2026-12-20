@@ -1,4 +1,5 @@
-import { C, box, cyl, defineModel, rbox } from '../../kit'
+import { roadWheel } from '../../wheels'
+import { C, box, defineModel, rbox } from '../../kit'
 
 const paint = '#e6e2d6'
 const paintDeep = '#d8d4c7'
@@ -8,11 +9,7 @@ const bumper = '#4b5054'
 const chrome = C.steel
 
 // axle along X, tread touches y = 0
-const wheel = (x: number, z: number) => [
-  cyl(0.34, 0.34, 0.24, x, 0.34, z, tire, { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 20),
-  cyl(0.2, 0.2, 0.25, x, 0.34, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 18),
-  cyl(0.07, 0.07, 0.256, x, 0.34, z, dark, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 12),
-]
+const wheel = (x: number, z: number) => roadWheel(x, z, 0.34, 0.24, 0.2, tire, chrome, 6)
 
 export default defineModel({
   id: 'minibus',
@@ -24,10 +21,10 @@ export default defineModel({
   placement: 'on-road',
   parts: [
     // wheels
-    ...wheel(-0.82, 1.55),
-    ...wheel(0.82, 1.55),
-    ...wheel(-0.82, -1.45),
-    ...wheel(0.82, -1.45),
+    ...wheel(-0.866, 1.55),
+    ...wheel(0.866, 1.55),
+    ...wheel(-0.866, -1.45),
+    ...wheel(0.866, -1.45),
 
     // body shell, skirt, roof cap, dark interior and livery band
     rbox(1.96, 1.75, 4.8, 0.2, 0, 1.37, 0, paint, { mat: 'gloss' }),

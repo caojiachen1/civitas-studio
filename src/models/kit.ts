@@ -1,7 +1,11 @@
+import { easedBox, radialSegments, turnedProfile } from './profiles'
+import { canopyGeometry } from './canopy'
+import { cushionGeometry, quiltGeometry } from './textiles'
+import { finishShader, finishIndex, grainNoise } from './finishes'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import type { ModelDef, Part, PartOptions, SurfaceKind, Vec2 } from '../editor/types'
+import type { ModelDef, Part, PartOptions, SurfaceKind, Vec2, Vec3 } from '../editor/types'
 
 export const C = {
   oak: '#b48a5a',
@@ -110,6 +114,11 @@ export const torus = (
   seg = 20,
 ): Part => ({ shape: 'torus', r, tube, seg, pos: [x, y, z], color, opts })
 
+// Outline runs up the outside then back down the bore. All radii and heights in metres.
+export function lathe(profile: Vec2[], x: number, y: number, z: number, color: string, opts: PartOptions = { mat: 'ceramic' }, scaleZ = 1): Part {
+  return { shape: 'lathe', profile, scaleZ, pos: [x,y,z], color, opts }
+}
+
 export const prism = (
   points: Vec2[],
   depth: number,
@@ -119,6 +128,29 @@ export const prism = (
   color: string,
   opts?: PartOptions,
 ): Part => ({ shape: 'prism', points, depth, pos: [x, y, z], color, opts })
+
+// A round tube swept along a straight line or a centripetal spline. Coordinates
+// are measured at the centreline, so adjoining fittings share exact endpoints.
+export function tube(path: Vec3[], radius: number, color: string, opts: PartOptions = { mat: 'metal' }): Part {
+  return { shape: 'tube', path, radius, pos: [0, 0, 0], color, opts }
+}
+
+// Pressed elliptical shells for seats and leaves. Bend the closed surface and
+// derive the transformed normals analytically to keep the seam smooth.
+function curvedShell([w, h, d]: Vec3, lift: number) {
+  const geo = new THREE.SphereGeometry(1, 40, 20)
+  const pos = geo.getAttribute('position')
+  const normal = geo.getAttribute('normal')
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i)
+    const rise = lift * (0.24 * x * x + 0.1 * z * z + 0.7 * Math.min(z, 0) ** 2)
+    pos.setXYZ(i, x * w / 2, y * h / 2 + rise, z * d / 2)
+    const n = new THREE.Vector3((x - y * lift * 0.96 * x / h) / w, y / h,
+      (z - y * lift * (z < 0 ? 3.2 : 0.4) * z / h) / d).normalize()
+    normal.setXYZ(i, n.x, n.y, n.z)
+  }
+  return geo
+}
 
 export function defineModel(def: ModelDef): ModelDef {
   return def
@@ -138,8 +170,12 @@ function surfaceParams(surface: SurfaceKind) {
       return { roughness: 0.3, metalness: 0.82 }
     case 'glass':
       return { roughness: 0.08, metalness: 0.05 }
+    case 'mirror':
+      return { roughness: 0.025, metalness: 1 }
     case 'ceramic':
       return { roughness: 0.16, metalness: 0.02 }
+    case 'marble':
+      return { roughness: 0.24, metalness: 0.02 }
     case 'stone':
       return { roughness: 0.84, metalness: 0 }
     case 'foliage':
@@ -176,6 +212,7 @@ export function getSurfaceMaterial(
     material.emissiveIntensity = 1.15
     material.roughness = 0.35
   }
+  if (surface === 'glass') material.allowOverride = false
   material.name = key
   MATERIAL_CACHE.set(key, material)
   return material
@@ -199,28 +236,63 @@ export function getPlainMaterial(color: string, opts?: { roughness?: number; met
 function partGeometry(part: Part): THREE.BufferGeometry {
   let geo: THREE.BufferGeometry
   switch (part.shape) {
-    case 'box':
-      geo = new THREE.BoxGeometry(part.size[0], part.size[1], part.size[2])
+    case 'box': {
+      const t = Math.min(...part.size)
+      const finish = part.opts?.mat
+      const edge = part.opts?.edge ?? (finish === 'emissive' || finish === 'glass' || t < 0.006 ? 0 :
+        finish === 'metal' ? 0.00085 : finish === 'stone' ? 0.0025 : 0.00145)
+      geo = edge > 0 ? easedBox(part.size, Math.min(t*0.13,edge)) : new THREE.BoxGeometry(...part.size)
       break
+    }
     case 'rbox': {
       const r = Math.min(part.radius, part.size[0] / 2.01, part.size[1] / 2.01, part.size[2] / 2.01)
-      geo = new RoundedBoxGeometry(part.size[0], part.size[1], part.size[2], 2, Math.max(0.004, r))
+      geo = new RoundedBoxGeometry(part.size[0], part.size[1], part.size[2], r > 0.025 ? 4 : 2, r)
       break
     }
     case 'cyl':
-      geo = new THREE.CylinderGeometry(part.rTop, part.rBottom, part.h, part.seg, 1)
+      geo = new THREE.CylinderGeometry(part.rTop, part.rBottom, part.h, part.opts?.polygonal ? part.seg : radialSegments(Math.max(part.rTop, part.rBottom), part.seg), 1, part.opts?.polygonal)
+      if (part.opts?.polygonal) {
+        const flat = geo.toNonIndexed()
+        geo.dispose()
+        flat.computeVertexNormals()
+        geo = flat
+      }
       break
-    case 'sphere':
-      geo = new THREE.SphereGeometry(part.r, part.seg, Math.max(6, Math.floor(part.seg * 0.65)))
+    case 'sphere': {
+      const segments = Math.max(part.seg, Math.min(40,radialSegments(part.r, 12)))
+      geo = new THREE.SphereGeometry(part.r, segments, Math.max(8, Math.ceil(segments / 2)))
       break
-    case 'ico':
-      geo = new THREE.IcosahedronGeometry(part.r, part.detail)
+    }
+    case 'ico': {
+      const crown = part.opts?.mat === 'foliage' && part.r > 0.18
+      geo = crown
+        ? canopyGeometry(part.r, part.pos[0]*3.1 + part.pos[1]*5.7 + part.pos[2])
+        : new THREE.IcosahedronGeometry(part.r, part.detail)
       break
+    }
     case 'cone':
       geo = new THREE.CylinderGeometry(part.r2, part.r1, part.h, part.seg, 1)
       break
     case 'torus':
-      geo = new THREE.TorusGeometry(part.r, part.tube, 8, part.seg)
+      geo = new THREE.TorusGeometry(part.r, part.tube, 12, radialSegments(part.r + part.tube, Math.max(24, part.seg)))
+      break
+    case 'tube': {
+      const points = part.path.map((p) => new THREE.Vector3(...p))
+      const path = points.length === 2 ? new THREE.LineCurve3(points[0], points[1]) : new THREE.CatmullRomCurve3(points)
+      geo = new THREE.TubeGeometry(path, points.length === 2 ? 1 : points.length * 4, part.radius, 16)
+      break
+    }
+    case 'cushion':
+      geo = cushionGeometry(part.size, part.firmness)
+      break
+    case 'quilt':
+      geo = quiltGeometry(part.size, part.drop, part.foot)
+      break
+    case 'lathe':
+      geo = turnedProfile(part.profile, part.scaleZ)
+      break
+    case 'shell':
+      geo = curvedShell(part.size, part.lift)
       break
     case 'prism': {
       const shape = new THREE.Shape()
@@ -243,7 +315,6 @@ function partGeometry(part: Part): THREE.BufferGeometry {
   }
   geo.translate(part.pos[0], part.pos[1], part.pos[2])
   geo.deleteAttribute('uv')
-  geo.computeVertexNormals()
   return geo
 }
 
@@ -279,23 +350,29 @@ function pbrValues(surface: SurfaceKind): { roughness: number; metalness: number
   return surfaceParams(surface)
 }
 
-const PBR_VERTEX_CACHE_KEY = 'civitas-pbr-vertex-v1'
+const PBR_VERTEX_CACHE_KEY = 'civitas-pbr-vertex-v3'
 
 function patchVertexPbr(material: THREE.MeshStandardMaterial) {
   material.onBeforeCompile = (shader) => {
-    shader.vertexShader = `attribute float aRoughness;
+    shader.uniforms.grainNoise = { value: grainNoise() }
+    shader.vertexShader = `attribute float aFinish;
+varying vec4 vFinish;
+attribute float aRoughness;
 attribute float aMetalness;
 varying float vRoughness;
 varying float vMetalness;
 ${shader.vertexShader.replace(
   '#include <begin_vertex>',
   `#include <begin_vertex>
+  vFinish = vec4(position, aFinish);
   vRoughness = aRoughness;
   vMetalness = aMetalness;`,
 )}`
-    shader.fragmentShader = `varying float vRoughness;
+    shader.fragmentShader = `${finishShader}
+varying float vRoughness;
 varying float vMetalness;
 ${shader.fragmentShader
+  .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb *= finishTone();')
   .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRoughness;')
   .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vMetalness;')}`
   }
@@ -334,6 +411,7 @@ function translucentMaterial(opacity: number): THREE.MeshStandardMaterial {
       envMapIntensity: 0.9,
     }),
   )
+  material.allowOverride = false
   translucentMaterials.set(key, material)
   return material
 }
@@ -366,6 +444,7 @@ function addVertexSurfaceAttributes(
   color: string,
   roughness: number,
   metalness: number,
+  finish: number,
 ) {
   const count = geo.getAttribute('position').count
   const linear = new THREE.Color(color)
@@ -380,6 +459,7 @@ function addVertexSurfaceAttributes(
     metal[i] = metalness
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  geo.setAttribute('aFinish', new THREE.BufferAttribute(new Uint8Array(count).fill(finish), 1))
   geo.setAttribute('aRoughness', new THREE.BufferAttribute(rough, 1))
   geo.setAttribute('aMetalness', new THREE.BufferAttribute(metal, 1))
 }
@@ -394,7 +474,7 @@ export function buildModelTemplate(def: ModelDef): TemplatePart[] {
     const surface: SurfaceKind = part.opts?.mat ?? 'matte'
     const explicitOpacity = part.opts?.opacity ?? (surface === 'glass' ? 0.34 : 1)
     const opacity = surface === 'glass' ? Math.min(explicitOpacity, 0.34) : explicitOpacity
-    const side = part.opts?.side ?? 'front'
+    const side = surface === 'foliage' && part.shape === 'ico' ? 'double' : part.opts?.side ?? 'front'
     const category: MergeBucket['category'] =
       surface === 'emissive' ? 'emissive' : surface === 'glass' || opacity < 0.99 ? 'translucent' : 'opaque'
     const key =
@@ -416,7 +496,7 @@ export function buildModelTemplate(def: ModelDef): TemplatePart[] {
     }
     const pbr = pbrValues(surface)
     const geo = normalizeForMerge(partGeometry(part))
-    addVertexSurfaceAttributes(geo, part.color, pbr.roughness, pbr.metalness)
+    addVertexSurfaceAttributes(geo, part.color, pbr.roughness, pbr.metalness, finishIndex(surface, part))
     bucket.geos.push(geo)
   }
   const parts: TemplatePart[] = []

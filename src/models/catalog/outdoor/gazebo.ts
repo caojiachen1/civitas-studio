@@ -37,7 +37,15 @@ export default defineModel({
     box(0.07, 0.45, 0.07, -1.295, 2.08, 1.44, paint, { mat: 'matte', rot: [0, 0, -Math.PI / 4] }),
     box(0.07, 0.45, 0.07, 1.295, 2.08, 1.44, paint, { mat: 'matte', rot: [0, 0, Math.PI / 4] }),
     // hipped pavilion roof
-    cyl(0, 2.263, 0.58, 0, 2.61, 0, C.terracotta, { mat: 'matte', side: 'double', rot: [0, Math.PI / 4, 0] }, 4),
+    cyl(0, Math.SQRT2 * 1.6, 0.58, 0, 2.61, 0, C.terracotta, { mat: 'matte', side: 'double', polygonal: true, rot: [0, Math.PI / 4, 0] }, 4),
+    ...[0,1,2,3].flatMap(i => {
+      const a = i * Math.PI / 2
+      return Array.from({length: 6}, (_, row) => {
+        const r = (row+1)*0.24
+        return box(2*r, 0.024, 0.048, Math.sin(a)*r, 2.896-0.58*r/1.6, Math.cos(a)*r,
+          '#92553c', {mat:'stone', rot:[0,a,0]} )
+      })
+    }),
     box(3.2, 0.06, 0.05, 0, 2.29, 1.575, paint, { mat: 'matte' }),
     box(3.2, 0.06, 0.05, 0, 2.29, -1.575, paint, { mat: 'matte' }),
     box(0.05, 0.06, 3.1, 1.575, 2.29, 0, paint, { mat: 'matte' }),

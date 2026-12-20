@@ -1,5 +1,6 @@
 export type PanelId =
   | 'select'
+  | 'measure'
   | 'citygen'
   | 'plan'
   | 'building'

@@ -12,6 +12,7 @@ import {
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   select: '选择',
+  measure: '两点测量',
   plan: '平面房间',
   building: '放置建筑',
   wall: '墙体',

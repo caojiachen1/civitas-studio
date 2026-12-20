@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import { useEditor } from '../editor/store'
+import { parseValue } from '../editor/precision'
+import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { ChevronRight, type LucideIcon } from 'lucide-react'
 
 export function IconButton({
   icon: Icon,
@@ -39,13 +41,16 @@ export function Section({
   children: ReactNode
   className?: string
 }) {
+  const [open, setOpen] = useState(true)
   return (
     <section className={`section ${className}`}>
       <div className="section-head">
-        <h3>{title}</h3>
+        <h3><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ChevronRight size={13} />{title}
+        </button></h3>
         {aside}
       </div>
-      {children}
+      <div hidden={!open}>{children}</div>
     </section>
   )
 }
@@ -100,6 +105,7 @@ export function Segmented<T extends string>({
             key={option.value}
             type="button"
             className={option.value === value ? 'is-active' : ''}
+            aria-pressed={option.value === value}
             data-automation-label={option.label}
             onClick={() => onChange(option.value)}
           >
@@ -126,7 +132,7 @@ export function NumberField({
   max,
   step = 0.1,
   suffix,
-  precision = 2,
+  precision = 3,
   disabled = false,
   compact = false,
 }: {
@@ -141,14 +147,12 @@ export function NumberField({
   disabled?: boolean
   compact?: boolean
 }) {
-  const [text, setText] = useState(formatNumber(value, precision))
-  const [focused, setFocused] = useState(false)
-  const ref = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (!focused) setText(formatNumber(value, precision))
-  }, [value, precision, focused])
-
+  const lengthUnit = useEditor((state) => state.settings.lengthUnit)
+  const unit = suffix === 'm' ? lengthUnit : undefined
+  const [draft, setDraft] = useState<string | null>(null)
+  const cancelled = useRef(false)
+  const display = unit === 'mm' ? formatNumber(value * 1000, 3) : formatNumber(value, precision)
+  const text = draft ?? display
   const clampValue = (input: number) => {
     let next = input
     if (typeof min === 'number') next = Math.max(min, next)
@@ -157,13 +161,11 @@ export function NumberField({
   }
 
   const commit = () => {
-    const parsed = Number(text.replace(',', '.'))
-    if (!Number.isFinite(parsed)) {
-      setText(formatNumber(value, precision))
-      return
-    }
+    setDraft(null)
+    if (cancelled.current || draft === null) return
+    const parsed = parseValue(draft, unit)
+    if (parsed === null) return
     const next = clampValue(parsed)
-    setText(formatNumber(next, precision))
     if (next !== value) onChange(next)
   }
 
@@ -172,37 +174,37 @@ export function NumberField({
       {label && <span className="field-label">{label}</span>}
       <span className="field-input-wrap">
         <input
-          ref={ref}
           type="text"
           inputMode="decimal"
           aria-label={label}
           data-automation-label={label}
           value={text}
           disabled={disabled}
-          onFocus={() => setFocused(true)}
-          onChange={(event) => setText(event.target.value)}
-          onBlur={() => {
-            setFocused(false)
-            commit()
+          onFocus={(event) => {
+            cancelled.current = false
+            event.currentTarget.select()
           }}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault()
-              ref.current?.blur()
+              event.currentTarget.blur()
             } else if (event.key === 'Escape') {
-              setText(formatNumber(value, precision))
-              ref.current?.blur()
+              cancelled.current = true
+              event.currentTarget.blur()
             } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
               event.preventDefault()
-              const delta = event.key === 'ArrowUp' ? step : -step
-              const base = Number.isFinite(Number(text)) ? Number(text) : value
-              const next = clampValue(Number((base + delta).toFixed(4)))
-              setText(formatNumber(next, precision))
-              onChange(next)
+              const increment = unit && event.shiftKey ? 0.001 : step
+              const delta = event.key === 'ArrowUp' ? increment : -increment
+              const base = draft === null ? value : parseValue(text, unit) ?? value
+              const next = clampValue(Number((base + delta).toFixed(8)))
+              setDraft(null)
+              if (next !== value) onChange(next)
             }
           }}
         />
-        {suffix && <span className="field-suffix">{suffix}</span>}
+        {suffix && <span className="field-suffix">{unit ?? suffix}</span>}
       </span>
     </label>
   )
@@ -242,6 +244,9 @@ export function Slider({
         step={step}
         value={value}
         onPointerDown={onBegin}
+        onKeyDown={(event) => {
+          if (!event.repeat && /^(Arrow|Home|End|Page)/.test(event.key)) onBegin?.()
+        }}
         onChange={(event) => onChange(Number(event.target.value))}
       />
     </div>

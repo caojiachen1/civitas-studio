@@ -1,5 +1,5 @@
-import { polygonArea, pointInPolygon, minAreaRect, clamp, projectPointOnSegment } from '../geom'
-import type { Entity, Vec2, WallEntity } from '../types'
+import { polygonArea, pointInPolygon, minAreaRect, projectPointOnSegment } from '../geom'
+import type { EditorDocument, Vec2, WallEntity } from '../types'
 
 interface Edge {
   from: number
@@ -21,7 +21,7 @@ export interface DetectedRoom {
   rect: { center: Vec2; width: number; depth: number; rot: number }
 }
 
-export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[] {
+export function detectRooms(walls: WallEntity[], tolerance = 0.001): DetectedRoom[] {
   if (walls.length < 3) return []
   const nodes: Node[] = []
   const edges: Edge[] = []
@@ -36,6 +36,7 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[
   }
 
   const endpoints = walls.flatMap((wall) => [wall.a, wall.b])
+  const connected = new Set<string>()
   for (const wall of walls) {
     const length = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
     if (length < 0.08) continue
@@ -45,8 +46,21 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[
     ]
     for (const endpoint of endpoints) {
       const projected = projectPointOnSegment(endpoint, wall.a, wall.b)
-      if (projected.distance <= tolerance && projected.t > 0.02 && projected.t < 0.98) {
+      if (projected.distance <= tolerance && projected.t * length > tolerance && (1 - projected.t) * length > tolerance) {
         splits.push({ point: projected.point, t: projected.t })
+      }
+    }
+    // Two crossing partitions also create a node when neither has an endpoint there.
+    const dx = wall.b[0] - wall.a[0], dz = wall.b[1] - wall.a[1]
+    for (const other of walls) {
+      const ex = other.b[0] - other.a[0], ez = other.b[1] - other.a[1]
+      const determinant = dx * ez - dz * ex
+      if (Math.abs(determinant) < 1e-10) continue
+      const sx = other.a[0] - wall.a[0], sz = other.a[1] - wall.a[1]
+      const t = (sx * ez - sz * ex) / determinant
+      const u = (sx * dz - sz * dx) / determinant
+      if (t > 0 && t < 1 && u > 0 && u < 1) {
+        splits.push({ point: [wall.a[0] + t * dx, wall.a[1] + t * dz], t })
       }
     }
     splits.sort((a, b) => a.t - b.t)
@@ -58,7 +72,9 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[
     for (let index = 0; index < chain.length - 1; index++) {
       const from = chain[index]
       const to = chain[index + 1]
-      if (from === to) continue
+      const key = Math.min(from, to) + ':' + Math.max(from, to)
+      if (from === to || connected.has(key)) continue
+      connected.add(key)
       const e1 = edges.length
       edges.push({ from, to, wall })
       const e2 = edges.length
@@ -79,13 +95,7 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[
   }
 
   const visited = new Set<number>()
-  interface Face {
-    polygon: Vec2[]
-    wallIds: string[]
-    nodeIds: number[]
-    area: number
-  }
-  const faces: Face[] = []
+  const rooms: DetectedRoom[] = []
 
   for (let startEdge = 0; startEdge < edges.length; startEdge++) {
     if (visited.has(startEdge)) continue
@@ -104,92 +114,42 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.2): DetectedRoom[
       if (current === startEdge) break
     }
     if (current !== startEdge || cycEdges.length < 3) continue
-    const polygon: Vec2[] = cycEdges.map((id) => nodes[edges[id].from].point)
-    const area = Math.abs(polygonArea(polygon))
+    // The walk follows the bounded side in increasing X/Z order. Discard the
+    // exterior by winding, and omit spurs visited in both directions.
+    const cycle = new Set(cycEdges)
+    const boundary = cycEdges.filter((id) => !cycle.has(id ^ 1))
+    const polygon = boundary.map((id) => nodes[edges[id].from].point)
+    const area = -polygonArea(polygon)
     if (area < 0.6) continue
-    faces.push({
+    rooms.push({
       polygon,
-      wallIds: [...new Set(cycEdges.map((id) => edges[id].wall.id))],
-      nodeIds: [...new Set(cycEdges.map((id) => edges[id].from))],
+      wallIds: [...new Set(boundary.map((id) => edges[id].wall.id))],
+      maxWallHeight: Math.max(...boundary.map((id) => edges[id].wall.height)),
       area,
+      rect: minAreaRect(polygon),
     })
   }
-
-  const parent = nodes.map((_, index) => index)
-  const find = (index: number): number => {
-    let root = index
-    while (parent[root] !== root) root = parent[root]
-    while (parent[index] !== root) {
-      const next = parent[index]
-      parent[index] = root
-      index = next
-    }
-    return root
-  }
-  for (const edge of edges) {
-    const a = find(edge.from)
-    const b = find(edge.to)
-    if (a !== b) parent[a] = b
-  }
-
-  const groups = new Map<number, Face[]>()
-  for (const face of faces) {
-    const key = find(face.nodeIds[0])
-    const list = groups.get(key)
-    if (list) list.push(face)
-    else groups.set(key, [face])
-  }
-
-  const rooms: DetectedRoom[] = []
-  for (const group of groups.values()) {
-    // The unbounded face is the outer perimeter; interior rooms are the rest.
-    const unique = new Map<string, Face>()
-    for (const face of group) {
-      const signature = [...face.wallIds].sort().join('|')
-      const existing = unique.get(signature)
-      if (!existing || face.area > existing.area) unique.set(signature, face)
-    }
-    let candidates = [...unique.values()]
-    if (candidates.length > 1) {
-      let largest = candidates[0]
-      for (const face of candidates) if (face.area > largest.area) largest = face
-      const others = candidates.filter((face) => face !== largest)
-      const otherArea = others.reduce((sum, face) => sum + face.area, 0)
-      if (largest.area >= otherArea * 0.98) {
-        candidates = others
-      }
-    }
-    for (const face of candidates) {
-      if (face.area < 0.6) continue
-      const wallSet = new Set(face.wallIds)
-      const maxWallHeight = Math.max(
-        0,
-        ...walls.filter((wall) => wallSet.has(wall.id)).map((wall) => wall.height),
-      )
-      const rect = minAreaRect(face.polygon)
-      rooms.push({
-        polygon: face.polygon,
-        wallIds: face.wallIds,
-        maxWallHeight,
-        area: face.area,
-        rect,
-      })
-    }
-  }
-
   return rooms
 }
 
-export function roomAtPoint(entities: Entity[], levelId: string, point: Vec2): DetectedRoom | null {
-  const walls = entities.filter((e): e is WallEntity => e.kind === 'wall' && e.levelId === levelId)
+// Plan, project browser and roof previews share the same immutable wall set.
+// Keep one result only, so past undo documents are free to be collected.
+let cache: { walls: WallEntity[]; rooms: DetectedRoom[] } | undefined
+export function levelRooms(doc: EditorDocument, levelId: string) {
+  const walls = Object.values(doc.entities).filter((e): e is WallEntity => e.kind === 'wall' && e.levelId === levelId)
+  const previous = cache
+  if (previous && previous.walls.length === walls.length && walls.every((wall, i) => wall === previous.walls[i])) {
+    return previous.rooms
+  }
   const rooms = detectRooms(walls)
+  cache = { walls, rooms }
+  return rooms
+}
+
+export function roomAtPoint(doc: EditorDocument, levelId: string, point: Vec2): DetectedRoom | null {
+  const rooms = levelRooms(doc, levelId)
   const containing = rooms.filter((room) => pointInPolygon(point[0], point[1], room.polygon))
   if (containing.length === 0) return null
   containing.sort((a, b) => a.area - b.area)
   return containing[0]
-}
-
-export function clampOpeningToWall(offset: number, width: number, wallLength: number) {
-  const half = width / 2
-  return clamp(offset, half + 0.08, wallLength - half - 0.08)
 }

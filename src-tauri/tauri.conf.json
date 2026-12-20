@@ -20,9 +20,10 @@
         "resizable": true,
         "fullscreen": false,
         "maximized": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-renderer-accessibility",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --force-renderer-accessibility",
         "center": true,
-        "backgroundColor": "#0d1115"
+        "theme": "Dark",
+        "backgroundColor": "#202020"
       }
     ],
     "security": {

@@ -1,7 +1,7 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { drain } from '../../plumbing'
+import { C, box, cyl, defineModel, lathe, rbox, sphere, torus } from '../../kit'
 
 const PORCELAIN = '#f1eee6'
-const BASIN = '#d9d8cf'
 const SEAM = '#3b3a37'
 const DOOR_X = [-0.7275, -0.3625, 0.3625, 0.7275]
 const SEAM_X = [-0.545, -0.19, 0.19, 0.545]
@@ -49,25 +49,23 @@ export default defineModel({
     ...PULL_X.map((x) => rbox(0.012, 0.14, 0.012, 0.005, x, 0.56, 0.288, C.brass, { mat: 'metal' })),
     ...DRAWER_Y.map((y) => rbox(0.18, 0.012, 0.012, 0.005, 0, y, 0.288, C.brass, { mat: 'metal' })),
 
-    // two undermount ceramic basins with stone-cut rims
-    ...BASIN_X.flatMap((x) => [
-      rbox(0.44, 0.06, 0.32, 0.14, x, 0.848, 0.03, PORCELAIN, { mat: 'gloss' }),
-      rbox(0.48, 0.016, 0.06, 0.01, x, 0.884, 0.18, PORCELAIN, { mat: 'gloss' }),
-      rbox(0.48, 0.016, 0.06, 0.01, x, 0.884, -0.12, PORCELAIN, { mat: 'gloss' }),
-      rbox(0.06, 0.016, 0.24, 0.01, x - 0.21, 0.884, 0.03, PORCELAIN, { mat: 'gloss' }),
-      rbox(0.06, 0.016, 0.24, 0.01, x + 0.21, 0.884, 0.03, PORCELAIN, { mat: 'gloss' }),
-      rbox(0.36, 0.005, 0.24, 0.11, x, 0.8805, 0.03, BASIN, { mat: 'ceramic' }),
-      cyl(0.024, 0.024, 0.004, x, 0.884, 0.03, C.steel, { mat: 'metal' }, 20),
+    // Two vessel sinks with waste plugs below the rolled lip.
+    ...BASIN_X.flatMap(x => [
+      lathe([[0,0.82],[0.128,0.82],[0.152,0.823],[0.191,0.834],[0.222,0.852],
+        [0.239,0.877],[0.24,0.892],[0.237,0.898],[0.226,0.898],[0.22,0.891],
+        [0.214,0.876],[0.195,0.86],[0.165,0.85],[0.125,0.843],[0.035,0.838],[0,0.838]],
+        x, 0, 0.03, PORCELAIN, { mat: 'gloss' }, 0.75),
+      ...drain(x,0.838,0.03,0.025),
     ]),
 
     // two brass mixers
     ...BASIN_X.flatMap((x) => [
-      cyl(0.016, 0.03, 0.08, x, 0.86, -0.23, C.brass, { mat: 'metal' }, 20),
-      sphere(0.017, x, 0.905, -0.23, C.brass, { mat: 'metal' }, 16),
-      cyl(0.012, 0.012, 0.12, x, 0.91, -0.17, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
-      cyl(0.014, 0.011, 0.03, x, 0.897, -0.11, C.brass, { mat: 'metal' }, 16),
-      torus(0.014, 0.003, x, 0.882, -0.11, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
-      rbox(0.055, 0.01, 0.014, 0.005, x + 0.04, 0.911, -0.23, C.brass, { mat: 'metal' }),
+      cyl(0.016, 0.03, 0.11, x, 0.875, -0.23, C.brass, { mat: 'metal' }, 20),
+      sphere(0.017, x, 0.933, -0.23, C.brass, { mat: 'metal' }, 16),
+      cyl(0.012, 0.012, 0.18, x, 0.936, -0.14, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
+      cyl(0.014, 0.011, 0.03, x, 0.923, -0.05, C.brass, { mat: 'metal' }, 16),
+      torus(0.014, 0.003, x, 0.908, -0.05, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
+      rbox(0.055, 0.01, 0.014, 0.005, x + 0.04, 0.936, -0.23, C.brass, { mat: 'metal' }),
     ]),
 
     // soap bottle between the basins
@@ -80,7 +78,5 @@ export default defineModel({
     cyl(0.005, 0.005, 1.88, 0, 0.893, -0.298, '#d8d2c4', { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 8),
     // hairline reveals closing the outer door edges
     ...[-0.905, 0.905].map((x) => box(0.006, 0.56, 0.004, x, 0.44, 0.282, SEAM)),
-    // chrome overflow slots on the basin aprons
-    ...BASIN_X.map((x) => box(0.07, 0.008, 0.003, x, 0.882, 0.2115, C.steel, { mat: 'metal' })),
   ],
 })

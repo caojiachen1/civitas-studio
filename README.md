@@ -1,6 +1,6 @@
 # Civitas Studio · 城市建造工坊
 
-A desktop 3D city & building construction studio built with Tauri 2, React 19 and Three.js. Draw freeform roads, rivers and bridges, assemble walls/doors/windows/roofs, place whole building templates that open into editable shells/interiors, furnish rooms from a 215-piece catalog, and export the result as GLB/glTF/OBJ/STL. A built-in AI Copilot can also build and edit the scene from natural-language instructions.
+A desktop 3D city & building construction studio built with Tauri 2, React 19 and Three.js. Draw freeform roads, rivers and bridges, assemble walls/doors/windows/roofs, place whole building templates that open into editable shells/interiors, furnish rooms from a 216-piece catalog, and export the result as GLB/glTF/OBJ/STL. A built-in AI Copilot can also build and edit the scene from natural-language instructions.
 
 > **AI agents receiving this repo:** start at [`AGENTS.md`](AGENTS.md). It explains how to run the desktop app, connect to the local MCP API, import the bundled `drive-civitas-studio` skill (`npm run skill:install`), and verify all 58 tools.
 
@@ -12,16 +12,16 @@ A desktop 3D city & building construction studio built with Tauri 2, React 19 an
 - **Bundled agent skill** — `.agents/skills/drive-civitas-studio/` contains a ready-to-import skill in the vendor-neutral Agent Skills layout (SKILL.md, full 58-tool API reference, workflow recipes, and a zero-dependency CLI). `npm run skill:install` copies it to the generic user-level `~/.agents/skills`; AI agents receiving this repo should start at `AGENTS.md`.
 - **One-click city generator** — the Build-City workspace generates a complete district in a single undo step: road grid with sidewalks and crosswalks, residential blocks or glass towers, a central park (pond, gazebo or plaza), street trees, lamps, benches, planters and parked cars. Four presets (lakeside town, downtown blocks, garden suburb, riverside district) and three sizes; it automatically finds free ground next to the existing scene.
 - **Furnish and landscape in one click** — closed rooms are detected (including rooms sharing a wall) and typed as living room, bedroom, kitchen/dining, bathroom, office or open-plan lobby, then furnished from the existing catalog while avoiding doors, stairs and overlaps. Any building can also get a generated front path, trees, flower beds, lamps, benches and an office plaza.
-- **2D plan building** — the Plan workspace locks a top-down view and hides roofs/other floors. Drag a rectangle to generate four walls, a floor slab, a door, windows and an optional roof in one gesture; hand-drawn closed wall loops can be completed into slabs/roofs with one click. "Copy to new floor" lifts the current plan to the next elevation, so per-floor 2D plans assemble into a multi-storey 3D building. Exit the plan workspace via the top-right button, the status-bar chip, clicking the Plan rail again, or `Esc`.
+- **Architectural plans** — switch between a perspective model and a north-up orthographic floor plan. The plan shows the active level with wall cuts, swing symbols, a scale bar, editable dimensions and room areas. Use the ribbon to draw rooms or walls, measure distances and choose units. Search the project browser by name or ID to locate a component and open its properties.
 - **Whole buildings with editable interiors** — pick a villa, townhouse, office or tower template and a valid/invalid ghost follows the cursor; `R` rotates, clicks keep placing, and floors, façade color, roof finish, window style, auto-furnishing and gardens are chosen before you drop it. Buildings move/rotate as one unit; double-click (or use the Inspector) to enter. Inside, switch between **shell** (walls, windows, doors, stairs) and **interior** (furniture) modes, change floors in the top bar, and exit back to the city at any time. The city view renders a merged shell derived from the edited exterior walls, so changes made inside are reflected outside.
 - **Skyline brush** — the Buildings panel can place a template at the view centre or generate a 4/6/8-building skyline row with varied tower heights in one click; buildings remain individually movable units.
-- **Visual styles** — switch between Mono, Daylight, Sunset and Blueprint presets in the Select panel; sky, fog, lighting, exposure and ground tint change together.
+- **Architectural views** — the editor uses neutral panels on #202020. The viewport defaults to material linework (材质线稿). Switch to studio materials, daylight, sunset, clay, monochrome linework, hidden line, blueprints with white contours or a light-on-dark drawing. Choose perspective, parallel projection, four elevations, isometric, or top view. Line weights, contact shading and annotations are viewport effects. Mesh exports retain the modeled geometry.
 - **Freeform infrastructure** — roads, rivers, footpaths, bridges and fences are smooth Catmull-Rom curves with draggable control points. Close a river path to fill a pond; bridges get automatic railings, piers and ramps.
-- **Component library** — 215 modeled components across living, bedroom, dining, kitchen, bathroom, office, laundry, outdoor, street, infrastructure, vegetation, vehicles and structure categories, plus imported custom models. The infrastructure set covers viaduct decks, curved/ramp segments, Y-piers, cloverleaf loops, pedestrian bridges, tunnel portals and toll booths alongside W-beam/concrete/pedestrian guardrails, sound barriers, median strips, sign gantries, highway lighting and lane markings; structure adds U-shaped, full-storey U, curved, public-plaza, stone, open-double, square-spiral and terrace stairs plus fire escapes, ladders and escalators.
-- **Construction feedback** — valid placements use a light-grey ghost preview; invalid placements turn red with a specific reason (collision, wall fit, overlap, water, road-only/water-only rules). Walls, path endpoints and wall-backed furniture snap automatically with generous, distance-aware thresholds.
-- **Parametric building** — walls support doors/windows with real openings and frames; doors can be left closed or opened to any angle from -135° to 135° with left/right hinges (single, double and glass leaves swing around the hinge; sliding panels slide along the wall). Slabs have generated surface textures and real floor openings: stair/escalator placements can cut the slab above, elevator shafts can cut every floor above, and hole outlines are editable in the Inspector. Automatic roofs recognize closed wall loops in gable/hip/flat/shed styles; multi-level floors and roof hiding make interior work easy.
+- **Component library** — 216 modeled components across living, bedroom, dining, kitchen, bathroom, office, laundry, outdoor, street, infrastructure, vegetation, vehicles and structure categories, plus imported custom models. The infrastructure set covers viaduct decks, curved/ramp segments, Y-piers, cloverleaf loops, pedestrian bridges, tunnel portals and toll booths alongside W-beam/concrete/pedestrian guardrails, sound barriers, median strips, sign gantries, highway lighting and lane markings; structure adds U-shaped, full-storey U, curved, public-plaza, stone, open-double, square-spiral and terrace stairs plus fire escapes, ladders and escalators.
+- **Construction feedback** — valid placements use a translucent neutral preview. Invalid placements turn red with a specific reason (collision, wall fit, overlap, water, road-only/water-only rules). Walls, path endpoints and wall-backed furniture snap automatically with generous, distance-aware thresholds.
+- **Parametric building** — walls support doors/windows with real openings and frames; doors can be left closed or opened to any angle from -135° to 135° with left/right hinges (single, double and glass leaves swing around the hinge; sliding panels stack on two tracks within the jambs). Slabs have generated surface textures and real floor openings: stair/escalator placements can cut the slab above, elevator shafts can cut every floor above, and hole outlines are editable in the Inspector. Automatic roofs recognize closed wall loops in gable/hip/flat/shed styles; multi-level floors and roof hiding make interior work easy.
 - **Project workflow** — autosave to local storage, `.civitas` JSON projects, undo/redo, copy/delete, native save/open dialogs, and GLB/glTF/OBJ/STL import & export.
-- **Performance** — shared merged geometry, a single vertex-PBR material per model batch, batched wall/path meshes, on-demand shadow updates, incremental scene sync, frustum culling, a capped pixel ratio, lightweight ribbon previews while drawing roads, and distance LOD that hides sub-pixel street props (automatically off when quality is explicitly set to High). The bundled sample runs at ~180 FPS / ~160 draw calls in headless Chromium, ~200k triangles.
+- **Performance** — shared merged geometry, a single vertex-PBR material per model batch, batched wall/path meshes, on-demand shadow updates, incremental scene sync, frustum culling, a capped pixel ratio, lightweight ribbon previews while drawing roads, and distance LOD that hides sub-pixel street props (automatically off when quality is explicitly set to High).
 - **Map fidelity** — 1K procedural ground with a bump map, textured asphalt and pavement with metre-based UVs, 0.32 m curve sampling for roads/rivers, and 1K floor textures for slabs. Roads add lane markings, crosswalks, reflective studs, drainage inlets, raised sidewalks, tactile paving and tree pits; rivers/ponds get three animated wave layers, foam, bank strata, reeds, rocks and lily pads; bridges add railing posts, piers, expansion joints and head reflectors. Quality still scales with the adaptive render presets.
 
 ## Run
@@ -31,6 +31,49 @@ npm install
 npm run dev          # browser (http://localhost:1420)
 npm run tauri:dev    # desktop shell
 ```
+
+Use Node 24 or newer. The desktop shell also needs the Rust toolchain and the platform prerequisites for Tauri 2. Run these checks from the repository root.
+
+```bash
+npm run build
+npm run lint
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+```
+
+## Inspecting a model
+
+Save the current project before loading **示例场景**. Use the style menu above the model to switch between colored materials and drafting views. In automatic quality, linework is refined after navigation stops. This holds a still frame, including water, until the next change. Use a fixed quality for continuous updates. For lossless captures, pass `format: "png"` to `get_screenshot`.
+
+- **厨房视角** frames a kitchen island on the active level. The adjacent menu also frames the first three-seat sofa, double bed and dining table found on that level. The wheel zooms about the surface under the pointer. Use **返回视角** to restore the previous camera.
+- **剖切** opens a horizontal cut through the active building level, initially at 1200 mm. Set **剖切高度** above the viewport to inspect a different height. Wall caps follow their joints and openings. Other geometry is clipped without caps. Toggle **剖切** again to restore the original camera. The cut is temporary and leaves exported meshes intact. Choosing a site, roof or building tool also closes the cut.
+- **测量** in 3D samples the visible surface and snaps to nearby vertices, crease midpoints and points along visible edges of the hit triangle. Shift bypasses snapping. The reading includes the straight-line distance and signed X/Y/Z components. Right-click clears it.
+- The Inspector uses nominal model dimensions. **宽度 X**, **进深 Z** and **高度 Y** scale local axes independently, including attached details. **离地高度** measures from the object origin to its level. Small items can snap to compatible worktops in 3D. The footprint must fit on the top and avoid the sink and tap. Shift bypasses worktop snapping. Moving, rotating or resizing a counter carries supported built-in items with it while keeping their sizes.
+- Elevations temporarily hide roads, landscape and outdoor furniture. Middle-drag pans the projection. Wheel zoom in orthographic views keeps the cursor fixed. Rotate with Alt+right-drag to leave a fixed elevation.
+- The line pass and procedural grain appear in the viewport and screenshots. Mesh exports keep geometry and transforms. Material support depends on the format, and the custom shader effects are not baked into textures.
+
+Drag a catalog item, imported mesh, building, door, window or roof card into the viewport. Release to place once, or press Esc to cancel. A click arms the tool for repeated placement. The preview uses the same snapping and placement checks as the click tool.
+
+## Rendering with Blender Cycles
+
+Install Blender locally for offline rendering. The desktop app checks the CIVITAS_BLENDER environment variable (absolute executable path), Windows installation records, the standard macOS location and PATH. Restart the app after changing environment variables. Tested with Blender 5.1.2.
+
+Open an uncut perspective or orthographic 3D view and select **渲染**. Choose lighting, exposure, long-edge resolution (960–3840 pixels), sample limit (16–512) and device. **开始渲染** starts Blender in the background. Compare the result with the viewport, inspect it at 1∶1 and save PNG. Automatic device selection prefers a supported GPU and can fall back to CPU. Browser mode supports viewport PNG export only.
+
+The render uses visible geometry and original materials. Drafting overlays, selection, grid and placement previews stay out of the render. Imported base-color textures, vertex colors and scalar roughness/metallic values transfer. Custom shaders, normal maps, animated deformation and the editor's live water shader can differ. The mesh and texture snapshot is limited to 384 MiB. Use fewer visible levels for very large scenes.
+
+## Drawing and editing a plan
+
+1. Open **平面** or double-click a level in **项目浏览器**. North is −Z, right is +X and down is +Z. Pan with the middle button and zoom around the pointer with the wheel. **建筑平面** hides paths, decking and outdoor objects. Use **含场地总平** to show them and **全览** to fit everything visible. **建筑范围** restores the closer framing.
+2. Choose **墙体**. Click the start, aim, type a length in the ribbon unit and press Enter. For a sloped wall type `4321<32.5` and press Enter with millimetres selected. This draws a 4321 mm wall at 32.5° from +X toward +Z. Right-click to finish the chain. Endpoints, midpoints and axes snap at a zoom-dependent distance. Hold Shift for free placement at millimetre resolution. The default grid step is 10 mm and the smallest selectable step is 1 mm. The visible grid adapts to the zoom level.
+3. With **选择** active, select a wall and click its white dimension. Enter a length and press Enter to apply or Esc to cancel. The Inspector can fix A or B and edit angle, endpoints, height and thickness. **联动相接墙端** moves coincident endpoints within 1 mm on the same level. A T-junction on the middle of a wall does not bind the two walls together.
+4. Place a door or window with **门窗**. Click its middle dimension to change the width about its centre. Either outer dimension sets the distance from the jamb to the corresponding wall endpoint. Edits that would leave a hosted opening outside the wall are rejected. Use **测量** to check a distance and its X/Z components. Right-click to clear it.
+5. Click either dimension of a selected object or slab to edit its local width or depth about its centre. Dimensions follow the rotation and use nominal footprints. Resizing checks slab penetrations and supported worktop items. Undo restores the previous dimensions and supported item positions together.
+6. **房间** draws a rectangle, or accepts width and depth before you click the upper-left corner. The tool can generate a slab, openings and a roof. A shared side can reuse an existing wall when the wall covers the full side. **复制到新楼层** copies the layout to the next elevation.
+
+Length fields use millimetres by default. Explicit suffixes such as `3600mm`, `360cm` and `3.6m` override the display unit. Shift+Up/Down adjusts a length field in the Inspector by 1 mm. The v1 project format and API keep distances in metres and rotations in radians unless a field specifies another unit. The plan tab preserves the 3D view and projection for saving. The browser autosave retains the project's unsaved status.
+
+Plan dimensions and enclosed areas use wall centrelines. Check clear floor areas separately. Automatic slabs and roofs use oriented bounding rectangles, so irregular footprints may need manual adjustments. Generated surfaces do not resize automatically with later wall edits.
 
 ## Build desktop app
 
@@ -44,7 +87,7 @@ Prebuilt Windows x64 artifacts are in `release/` (version 0.3.0, rebuilt 2026-10
 - `Civitas Studio_0.3.0_x64-setup.exe` — NSIS installer (3.46 MiB)
 - `Civitas Studio_0.3.0_x64_en-US.msi` — MSI installer (4.84 MiB)
 
-The later 2026-10-31 API-completeness + vision batch (58 tools, `capture_views`, Copilot vision, bundled skill) is source-only so far; run `npm run tauri:build` to produce artifacts that include it.
+The prebuilt artifacts predate the architectural workspace and precision tools. Run `npm run tauri:dev` to use the working tree.
 
 The previous 2026-10-28 build is kept in `release/old-0.3.0-1028/`.
 
@@ -102,7 +145,7 @@ curl -X POST http://127.0.0.1:8971/api/tools/build_room \
 
 Every tool returns `{ ok, summary?, data?, scene, error? }` (`apply_actions` also reports `created` / `focusIds`), so an agent can read back the new entity counts and immediately screenshot the result for a visual feedback loop. `get_scene` also returns the live camera, settings and undo/redo labels; `get_entity` returns all editable fields plus bounds.
 
-`update_entity` is the API equivalent of the Inspector and accepts kind-aware fields for every entity type (wall endpoints/height/thickness/color, opening style/offset/sill/openAngle/hinge, object x/z/rot/scale/scaleY, slab/roof dimensions and finish, path control points/lanes/railings, building x/z/rot). Slabs support real world-space holes; `add_slab` can cut them directly and `cut_floor_opening` cuts the slab above a stair/escalator (or every level above an elevator) using the object's exact footprint when given `objectId`. The Inspector's stairwell buttons and slab hole editor use the same exact-footprint logic. `add_wall` accepts an optional stable `id` so a single `apply_actions` plan can draw walls and then cut doors/windows into them atomically.
+`set_camera` and the `view` argument of `get_screenshot` accept `parallel` for orthographic projection. `set_settings` accepts `visualStyle` (including `architectural` and `hiddenLine`), `lineWeight` (0.7, 1 or 1.65), `lengthUnit` (`mm` or `m`), `gridStepMm`, `showDimensions` and `joinWallEnds`. `update_entity` respects the joined endpoint setting for wall edits and uses the same geometry checks as the Inspector. It accepts kind-aware fields for every entity type (wall endpoints/height/thickness/color, opening style/offset/sill/openAngle/hinge, object x/z/offsetY/rot/scale/scaleX/scaleY/scaleZ, slab/roof dimensions and finish, path control points/lanes/railings, building x/z/rot). Slabs support real world-space holes; `add_slab` can cut them directly and `cut_floor_opening` cuts the slab above a stair/escalator (or every level above an elevator) using the object's exact footprint when given `objectId`. The Inspector's stairwell buttons and slab hole editor use the same exact-footprint logic. `add_wall` accepts an optional stable `id` so a single `apply_actions` plan can draw walls and then cut doors/windows into them atomically.
 
 ### Seeing the scene
 
@@ -141,8 +184,8 @@ This repository ships a complete skill for agents that should operate the app:
 
 ### Safety model
 
-- **Localhost only** — the listener binds `127.0.0.1`. Nothing is reachable from the network.
-- **Optional bearer token** — send `Authorization: Bearer <token>` or `X-Mcp-Token`. Empty token means no auth (safe because of the localhost bind, but set one for shared machines).
+- **Local clients** — the listener binds `127.0.0.1` and accepts the loopback IP or localhost with the active port as Host. Browser requests that supply an Origin must match that HTTP origin.
+- **Optional bearer token** — send `Authorization: Bearer <token>` or `X-Mcp-Token`. An empty token allows local clients without authentication. Configure a token for shared machines.
 - **Whitelisted actions, never code** — the server accepts only the validated tool/action schemas above. There is no endpoint that evaluates scripts.
 - **Destructive calls need an explicit opt-in** — `clear_level`, `new_project` and `open_project` (and any `apply_actions` plan containing `clear_level`) fail unless you pass `confirm=true`; the editor also shows a confirmation dialog.
 - **Your LLM key stays local** — the AI provider key lives in local app storage only, is never written into `.civitas` or exported scene files, and desktop inference goes through the Rust proxy.
@@ -164,15 +207,20 @@ The API is desktop-only: in `npm run dev` (browser) the panel reports that the M
 
 | Input | Action |
 | --- | --- |
-| Tool rail → Build City | Generate a whole district from a preset; one click, one undo step |
-| Tool rail → Plan | Enter the top-down plan workspace; drag a rectangle to create a room |
+| Ribbon → 街区 | Generate a district in one undo step |
+| Ribbon → 房间 | Enter plan view and draw a room |
+| Ribbon → 测量 | Pick two points to measure a distance |
+| Blue plan dimension | Edit wall length, opening width or offset |
+| 1 / 2 | Move / rotate selected component |
+| F | Frame the selection |
 | Left click | Select / place / add path or wall point |
-| Alt + left drag | Pan camera |
-| Alt + right drag | Orbit camera |
+| Middle drag / Alt + left drag | Pan camera |
+| Alt + right drag | Orbit the 3D camera |
 | WASD + wheel | Pan / zoom camera |
 | R | Rotate placement preview (furniture, building, path snapping) or selected object |
 | Shift | Temporarily disable snapping |
-| Enter / right click | Finish wall or path |
+| Digits then Enter | Place a wall at the specified length |
+| Enter without digits / right click | Finish wall or path |
 | Esc | Cancel current operation / return to Select |
 | Delete | Delete selected component |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |

@@ -1,7 +1,9 @@
+import { placementCard } from './placement'
 import { useMemo, useState } from 'react'
 import { PackageOpen, Search, Upload } from 'lucide-react'
 import { CATALOG_MODELS } from '../models/registry'
 import { MODEL_CATEGORY_LABELS, useEditor } from '../editor/store'
+import { formatSize, formatLength } from '../editor/precision'
 import { importModelFromFile } from '../editor/fileIO'
 import type { ModelCategory } from '../editor/types'
 import { ModelThumb, CustomThumb } from './ModelThumb'
@@ -18,6 +20,7 @@ export function CatalogPanel({
   subtitle: string
   categories: ModelCategory[]
 }) {
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const activeModelId = useEditor((state) => state.activeModelId)
   const setActiveModel = useEditor((state) => state.setActiveModel)
   const customAssets = useEditor((state) => state.doc.customAssets)
@@ -142,13 +145,13 @@ export function CatalogPanel({
                 type="button"
                 className={`catalog-card ${activeModelId === asset.id ? 'is-active' : ''}`}
                 data-automation-id={`catalog-custom-${asset.id}`}
-                onClick={() => choose(asset.id)}
+                {...placementCard(() => choose(asset.id))}
               >
                 <CustomThumb />
                 <span className="catalog-card-copy">
                   <span className="catalog-name">{asset.name}</span>
                   <span className="catalog-meta">
-                    {asset.footprint[0].toFixed(2)} × {asset.footprint[1].toFixed(2)} m · h {asset.height.toFixed(2)}
+                    {formatSize(...asset.footprint, unit)}
                   </span>
                 </span>
               </button>
@@ -173,14 +176,14 @@ export function CatalogPanel({
                     type="button"
                     className={`catalog-card ${activeModelId === model.id ? 'is-active' : ''}`}
                     data-automation-id={`catalog-model-${model.id}`}
-                    onClick={() => choose(model.id)}
-                    title={`${model.name} · ${model.footprint[0]} × ${model.footprint[1]} m`}
+                    {...placementCard(() => choose(model.id))}
+                    title={`${model.name} · ${formatSize(...model.footprint, unit)} · 高 ${formatLength(model.height, unit)}`}
                   >
                     <ModelThumb model={model} />
                     <span className="catalog-card-copy">
                       <span className="catalog-name">{model.name}</span>
                       <span className="catalog-meta">
-                        {model.footprint[0].toFixed(2)} × {model.footprint[1].toFixed(2)} m
+                        {formatSize(...model.footprint, unit)}
                       </span>
                     </span>
                   </button>
@@ -199,13 +202,14 @@ export function CatalogPanel({
                 type="button"
                 className={`catalog-card ${activeModelId === model.id ? 'is-active' : ''}`}
                 data-automation-id={`catalog-model-${model.id}`}
-                onClick={() => choose(model.id)}
+                {...placementCard(() => choose(model.id))}
+                title={`${model.name} · ${formatSize(...model.footprint, unit)} · 高 ${formatLength(model.height, unit)}`}
               >
                 <ModelThumb model={model} />
                 <span className="catalog-card-copy">
                   <span className="catalog-name">{model.name}</span>
                   <span className="catalog-meta">
-                    {model.footprint[0].toFixed(2)} × {model.footprint[1].toFixed(2)} m
+                    {formatSize(...model.footprint, unit)}
                   </span>
                 </span>
               </button>
@@ -215,7 +219,7 @@ export function CatalogPanel({
 
       <div className="panel-footnote">
         <span className="legend-dot valid" />
-        点击组件后在地面预览放置
+        拖入视口或点击放置
         <span className="footnote-sep">·</span>
         R 旋转
         <span className="footnote-sep">·</span>

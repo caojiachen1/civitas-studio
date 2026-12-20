@@ -3,7 +3,7 @@ import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
 const LINEN = '#ded4c5'
 
 const legs = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3].flatMap((a) => [
-  cyl(0.024, 0.014, 0.53, 0.0925 * Math.cos(a), 0.2525, 0.0925 * Math.sin(a), C.oak, {
+  cyl(0.024, 0.014, 0.53, 0.0925 * Math.cos(a), 0.2535, 0.0925 * Math.sin(a), C.oak, {
     mat: 'wood',
     rot: [0, -a, 0.358],
   }, 10),

@@ -178,7 +178,7 @@ function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
         warnings.push('忽略楼板：缺少 x/z')
         return null
       }
-      const slabStyles = ['wood', 'oak', 'concrete', 'tile', 'stone', 'deck']
+      const slabStyles = ['wood', 'oak', 'concrete', 'tile', 'stone', 'deck', 'slate']
       return {
         type,
         x,

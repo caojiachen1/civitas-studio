@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Building2,
   ChevronDown,
   CircleHelp,
   Download,
@@ -19,10 +18,12 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react'
+import { formatLength } from '../editor/precision'
 import { useEditor } from '../editor/store'
 import { useRuntime } from '../editor/runtime'
 import { getEditorScene } from '../editor/engineRef'
 import { exportSceneToFile, importModelFromFile, openProjectFromFile, saveProjectToFile, type ExportFormat } from '../editor/fileIO'
+import { RenderDialog } from './RenderDialog'
 import { IconButton } from './common'
 import { useAi } from '../ai/store'
 
@@ -49,14 +50,13 @@ export function Topbar() {
   const redo = useEditor((state) => state.redo)
   const setHelpOpen = useRuntime((state) => state.setHelpOpen)
   const toast = useRuntime((state) => state.toast)
-  const [nameDraft, setNameDraft] = useState(projectName)
+  const [nameDraft, setNameDraft] = useState<string | null>(null)
+  const cancelName = useRef(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const aiOpen = useAi((state) => state.open)
   const toggleAi = useAi((state) => state.toggleOpen)
   const menuRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => setNameDraft(projectName), [projectName])
 
   useEffect(() => {
     if (!exportOpen) return
@@ -68,9 +68,9 @@ export function Topbar() {
   }, [exportOpen])
 
   const commitName = () => {
-    const trimmed = nameDraft.trim()
-    if (trimmed && trimmed !== projectName) setProjectName(trimmed)
-    else setNameDraft(projectName)
+    const trimmed = nameDraft?.trim()
+    if (!cancelName.current && trimmed && trimmed !== projectName) setProjectName(trimmed)
+    setNameDraft(null)
   }
 
   const handleSave = async () => {
@@ -107,7 +107,10 @@ export function Topbar() {
     <header className="topbar" data-ui-scope="topbar">
       <div className="brand">
         <span className="brand-mark">
-          <Building2 size={19} strokeWidth={1.7} />
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.55" aria-hidden="true">
+            <path d="M14 1.8 25 8v12.2l-11 6.1-11-6.1V8Z M3 8l11 6.2L25 8 M14 14.2v12.1" />
+            <path d="M8.5 23.2V11.1l11-6.2 M19.5 23.2v-6.5l5.5-3.1" />
+          </svg>
         </span>
         <span className="brand-text">
           <span className="brand-name">
@@ -118,16 +121,18 @@ export function Topbar() {
       </div>
 
       <div className="project-identity">
-        <span className={`dirty-indicator ${dirty ? 'is-dirty' : ''}`} title={dirty ? '有尚未导出为项目文件的更改（已自动备份）' : '已保存'} />
+        <span className={`dirty-indicator ${dirty ? 'is-dirty' : ''}`} title={dirty ? '有未保存的更改' : '已保存'} />
         <span className="eyebrow">项目</span>
         <input
-          value={nameDraft}
+          title={projectName}
+          value={nameDraft ?? projectName}
+          onFocus={() => { cancelName.current = false }}
           onChange={(event) => setNameDraft(event.target.value)}
           onBlur={commitName}
           onKeyDown={(event) => {
             if (event.key === 'Enter') event.currentTarget.blur()
             if (event.key === 'Escape') {
-              setNameDraft(projectName)
+              cancelName.current = true
               event.currentTarget.blur()
             }
           }}
@@ -137,7 +142,7 @@ export function Topbar() {
 
       <div className="topbar-spacer" />
 
-      <div className="level-switch" title="当前楼层">
+      <div className="level-switch" title={levels.find(level => level.id === activeLevelId)?.name ?? '当前楼层'}>
         <Layers size={15} />
         <select
           value={activeLevelId}
@@ -147,14 +152,14 @@ export function Topbar() {
         >
           {levels.map((level) => (
             <option key={level.id} value={level.id}>
-              {level.name} · {level.elevation.toFixed(2)} m
+              {level.name} · {formatLength(level.elevation, settings.lengthUnit)}
             </option>
           ))}
         </select>
         <button
           type="button"
           className="mini-level-add"
-          title="新增楼层（+3.2 m）"
+          title="新增楼层"
           data-automation-id="topbar-add-level"
           onClick={() => addLevel()}
         >
@@ -228,6 +233,7 @@ export function Topbar() {
         <IconButton icon={Save} label="保存项目 (Ctrl+S)" data-automation-id="topbar-save" disabled={busy} onClick={handleSave} />
         <IconButton icon={FolderOpen} label="打开项目 (Ctrl+O)" data-automation-id="topbar-open" disabled={busy} onClick={handleOpen} />
         <IconButton icon={Upload} label="导入 3D 模型（GLB / glTF / OBJ / STL）" data-automation-id="topbar-import" disabled={busy} onClick={handleImport} />
+        <RenderDialog />
         <div className="menu-wrap" ref={menuRef}>
           <button
             type="button"

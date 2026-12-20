@@ -1,3 +1,4 @@
+import { roadWheel } from '../../wheels'
 import { C, box, cyl, defineModel, rbox } from '../../kit'
 
 const paint = '#8f5f52'
@@ -6,11 +7,7 @@ const dark = '#2c3033'
 const chrome = C.steel
 
 // axle along X, tread touches y = 0
-const wheel = (x: number, z: number) => [
-  cyl(0.33, 0.33, 0.26, x, 0.33, z, tire, { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 22),
-  cyl(0.215, 0.215, 0.268, x, 0.33, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 18),
-  cyl(0.07, 0.07, 0.274, x, 0.33, z, dark, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 12),
-]
+const wheel = (x: number, z: number) => roadWheel(x, z, 0.33, 0.26, 0.215, tire, chrome, 10)
 
 export default defineModel({
   id: 'sports-car',

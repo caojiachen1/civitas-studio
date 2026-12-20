@@ -1,16 +1,20 @@
-import { useMemo } from 'react'
+import { objectSize } from '../editor/objectSize'
+import { createElement, useMemo } from 'react'
+import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
+import { checkWorktopResize, checkOpeningPlacement, checkPathPlacement } from '../editor/validation'
+import { endPoint, formatLength, formatSize, wallAngle } from '../editor/precision'
+import { getPathBundle } from '../editor/geom'
+import { ProjectBrowser } from './ProjectBrowser'
 import {
   Armchair,
-  Box,
   BrickWall,
   Building2,
+  ChevronLeft,
   Copy,
   DoorOpen,
   Focus,
-  Gauge,
   Home,
   Layers,
-  MousePointer2,
   Route,
   Trash2,
   Trees,
@@ -87,6 +91,7 @@ function LevelSelect({
   disabled?: boolean
 }) {
   const levels = useEditor((state) => state.doc.levels)
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const wall = useEditor((state) =>
     entity.kind === 'opening' ? state.doc.entities[entity.wallId] : null,
   )
@@ -103,7 +108,7 @@ function LevelSelect({
         >
           {levels.map((level) => (
             <option key={level.id} value={level.id}>
-              {level.name} · {level.elevation.toFixed(2)} m
+              {level.name} · {formatLength(level.elevation, unit)}
             </option>
           ))}
         </select>
@@ -120,6 +125,12 @@ function WallFields({ wall, update }: { wall: WallEntity; update: Update }) {
     [entities, wall.id],
   )
   const length = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
+  const join = useEditor((state) => state.settings.joinWallEnds)
+  const fixed = useRuntime((state) => state.fixedWallEnd)
+  const angle = wallAngle(wall.a, wall.b)
+  const reshape = (len: number, degrees: number) => update(fixed === 'a'
+    ? { b: endPoint(wall.a, len, degrees) }
+    : { a: endPoint(wall.b, len, degrees + 180) })
   const setEndpoint = (which: 'a' | 'b', axis: 0 | 1, value: number) => {
     const next: [number, number] = [...(which === 'a' ? wall.a : wall.b)] as [number, number]
     next[axis] = value
@@ -129,16 +140,19 @@ function WallFields({ wall, update }: { wall: WallEntity; update: Update }) {
   return (
     <>
       <Section title="墙体几何">
+        <Toggle checked={join} label="联动相接墙端" hint="移动共用端点时保持墙角闭合" onChange={(joinWallEnds) => useEditor.getState().patchSettings({ joinWallEnds })} />
+        <Segmented value={fixed} onChange={(fixedWallEnd) => useRuntime.setState({ fixedWallEnd })} options={[{ value: 'a', label: '固定起点 A' }, { value: 'b', label: '固定终点 B' }]} />
+        <div className="field-grid two">
+          <NumberField label="轴线长度" value={length} min={0.25} step={0.001} suffix="m" onChange={(len) => reshape(len, angle)} />
+          <NumberField label="方向角" value={angle} step={1} suffix="°" onChange={(degrees) => reshape(length, degrees)} />
+        </div>
         <div className="field-grid two">
           <NumberField label="A · X" value={wall.a[0]} step={0.1} suffix="m" onChange={(value) => setEndpoint('a', 0, value)} />
           <NumberField label="A · Z" value={wall.a[1]} step={0.1} suffix="m" onChange={(value) => setEndpoint('a', 1, value)} />
           <NumberField label="B · X" value={wall.b[0]} step={0.1} suffix="m" onChange={(value) => setEndpoint('b', 0, value)} />
           <NumberField label="B · Z" value={wall.b[1]} step={0.1} suffix="m" onChange={(value) => setEndpoint('b', 1, value)} />
         </div>
-        <div className="readout-row">
-          <span>长度</span>
-          <strong>{length.toFixed(2)} m</strong>
-        </div>
+        <p className="micro-hint">方向角从 +X 向 +Z 量取。按 Shift 加方向键可微调 1 mm。</p>
         <div className="field-grid two">
           <NumberField label="墙高" value={wall.height} min={0.6} max={8} step={0.1} suffix="m" onChange={(height) => update({ height })} />
           <NumberField
@@ -170,7 +184,7 @@ function WallFields({ wall, update }: { wall: WallEntity; update: Update }) {
           <span>门窗洞口</span>
           <strong>{openings.length}</strong>
         </div>
-        <p className="micro-hint">拖动场景中的金色端点可直接调整墙体；端点会自动吸附至邻近墙。</p>
+        <p className="micro-hint">单击平面图上的白底尺寸可修改墙长。拖动端点可吸附至邻近墙。</p>
       </Section>
     </>
   )
@@ -187,10 +201,11 @@ function OpeningFields({
 }) {
   const wall = useEditor((state) => state.doc.entities[opening.wallId])
   const select = useEditor((state) => state.select)
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const wallLength = wall && wall.kind === 'wall' ? Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1]) : 0
   const styles = opening.type === 'door' ? DOOR_STYLES : WINDOW_STYLES
   const current = styles.find((style) => style.id === opening.style) ?? styles[0]
-  const maxOffset = Math.max(opening.width / 2 + 0.1, wallLength - opening.width / 2 - 0.1)
+  const maxOffset = Math.max(opening.width / 2 + 0.12, wallLength - opening.width / 2 - 0.12)
 
   return (
     <>
@@ -214,14 +229,14 @@ function OpeningFields({
               <span className="choice-copy">
                 <strong>{style.name}</strong>
                 <small>
-                  {style.width.toFixed(2)} × {style.height.toFixed(2)} m
+                  {formatSize(style.width, style.height, unit)}
                 </small>
               </span>
             </button>
           ))}
         </div>
         <p className="micro-hint">
-          当前样式：{current.name} · 墙体长度 {wallLength.toFixed(2)} m
+          当前样式：{current.name} · 墙体长度 {formatLength(wallLength, unit)}
         </p>
       </Section>
       {opening.type === 'door' && (
@@ -260,18 +275,19 @@ function OpeningFields({
         </Section>
       )}
       <Section title="洞口位置">
+        <NumberField label="中心距墙起点" value={opening.offset} min={opening.width / 2 + 0.12} max={maxOffset} step={0.001} suffix="m" onChange={(offset) => update({ offset })} />
         <Slider
           label="距墙体起点"
           value={Math.min(opening.offset, maxOffset)}
-          min={opening.width / 2 + 0.1}
+          min={opening.width / 2 + 0.12}
           max={maxOffset}
-          step={0.02}
+          step={0.001}
           onBegin={begin}
           onChange={(offset) => update({ offset }, false)}
-          display={`${opening.offset.toFixed(2)} m`}
+          display={formatLength(opening.offset, unit)}
         />
         <div className="field-grid two">
-          <NumberField label="洞口宽" value={opening.width} min={0.3} max={Math.max(0.4, wallLength - 0.2)} step={0.05} suffix="m" onChange={(width) => update({ width })} />
+          <NumberField label="洞口宽" value={opening.width} min={0.3} max={Math.max(0.4, wallLength - 0.24)} step={0.05} suffix="m" onChange={(width) => update({ width })} />
           <NumberField label="洞口高" value={opening.height} min={0.3} max={4} step={0.05} suffix="m" onChange={(height) => update({ height })} />
         </div>
         {opening.type === 'window' && (
@@ -296,6 +312,7 @@ function OpeningFields({
 }
 
 function BuildingFields({ building }: { building: BuildingEntity }) {
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const enterBuilding = useEditor((state) => state.enterBuilding)
   const furnishBuilding = useEditor((state) => state.furnishBuilding)
   const landscapeSelectedBuilding = useEditor((state) => state.landscapeSelectedBuilding)
@@ -312,13 +329,13 @@ function BuildingFields({ building }: { building: BuildingEntity }) {
         <div className="readout-row">
           <span>尺寸</span>
           <strong className="mono">
-            {building.width} × {building.depth} m
+            {formatSize(building.width, building.depth, unit)}
           </strong>
         </div>
         <div className="readout-row">
           <span>层数 / 层高</span>
           <strong className="mono">
-            {building.floors} 层 · {building.floorHeight.toFixed(1)} m
+            {building.floors} 层 · {formatLength(building.floorHeight, unit)}
           </strong>
         </div>
         <div className="readout-row">
@@ -367,11 +384,8 @@ function BuildingFields({ building }: { building: BuildingEntity }) {
 }
 
 function PathFields({ path, update }: { path: PathEntity; update: Update }) {
-  const length = path.points.reduce((sum, point, index) => {
-    if (index === 0) return sum
-    const prev = path.points[index - 1]
-    return sum + Math.hypot(point[0] - prev[0], point[1] - prev[1])
-  }, 0)
+  const length = getPathBundle(path).length
+  const unit = useEditor((state) => state.settings.lengthUnit)
 
   const updatePoint = (index: number, axis: 0 | 1, value: number) => {
     const points = path.points.map((point) => [...point] as [number, number])
@@ -451,8 +465,8 @@ function PathFields({ path, update }: { path: PathEntity; update: Update }) {
           />
         )}
         <div className="readout-row">
-          <span>控制点总长</span>
-          <strong>{length.toFixed(2)} m</strong>
+          <span>中心线长度</span>
+          <strong>{formatLength(length, unit)}</strong>
         </div>
         {path.points.length >= 3 && (
           <Toggle
@@ -476,13 +490,13 @@ function PathFields({ path, update }: { path: PathEntity; update: Update }) {
             <div className="point-row" key={index}>
               <span className="point-index">{index + 1}</span>
               <NumberField
-                value={point[0]}
+                value={point[0]} suffix="m"
                 step={0.25}
                 compact
                 onChange={(value) => updatePoint(index, 0, value)}
               />
               <NumberField
-                value={point[1]}
+                value={point[1]} suffix="m"
                 step={0.25}
                 compact
                 onChange={(value) => updatePoint(index, 1, value)}
@@ -521,8 +535,8 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
     <>
       <Section title="楼板尺寸">
         <div className="field-grid two">
-          <NumberField label="宽度 X" value={slab.w} min={0.3} max={200} step={0.1} suffix="m" onChange={(w) => update({ w })} />
-          <NumberField label="进深 Z" value={slab.d} min={0.3} max={200} step={0.1} suffix="m" onChange={(d) => update({ d })} />
+          <NumberField label="宽度 X" value={slab.w} min={0.3} max={200} step={0.001} suffix="m" onChange={(w) => update({ w })} />
+          <NumberField label="进深 Z" value={slab.d} min={0.3} max={200} step={0.001} suffix="m" onChange={(d) => update({ d })} />
           <NumberField label="板厚" value={slab.thickness} min={0.04} max={1} step={0.02} suffix="m" onChange={(thickness) => update({ thickness })} />
           <NumberField
             label="旋转"
@@ -545,10 +559,12 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
                 id: uid('hole'),
                 x: slab.x,
                 z: slab.z,
-                w: 3,
-                d: 4,
-                rot: 0,
+                w: Math.min(3, slab.w * 0.75),
+                d: Math.min(4, slab.d * 0.75),
+                rot: slab.rot,
               }
+              const error = checkSlabHoles({ ...slab, holes: [...holes, hole] })
+              if (error) return toast(error, 'warn')
               update({ holes: [...holes, hole] })
               toast('已在楼板中心开洞，可继续调整位置和尺寸', 'success')
             }}
@@ -566,13 +582,13 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
                 <div className="point-row">
                   <span className="point-index">{index + 1}</span>
                   <NumberField
-                    value={hole.x}
+                    value={hole.x} suffix="m"
                     step={0.25}
                     compact
                     onChange={(x) => updateHole(index, { x })}
                   />
                   <NumberField
-                    value={hole.z}
+                    value={hole.z} suffix="m"
                     step={0.25}
                     compact
                     onChange={(z) => updateHole(index, { z })}
@@ -606,6 +622,7 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
                     onChange={(d) => updateHole(index, { d })}
                   />
                 </div>
+                <NumberField label="洞口旋转" value={hole.rot * 180 / Math.PI} step={1} suffix="°" onChange={(degrees) => updateHole(index, { rot: degrees * Math.PI / 180 })} />
               </div>
             ))}
           </div>
@@ -652,8 +669,8 @@ function RoofFields({ roof, update }: { roof: RoofEntity; update: Update }) {
       </Section>
       <Section title="尺寸与坡度">
         <div className="field-grid two">
-          <NumberField label="宽度 X" value={roof.w} min={1} max={120} step={0.2} suffix="m" onChange={(w) => update({ w })} />
-          <NumberField label="进深 Z" value={roof.d} min={1} max={120} step={0.2} suffix="m" onChange={(d) => update({ d })} />
+          <NumberField label="宽度 X" value={roof.w} min={0.5} max={200} step={0.2} suffix="m" onChange={(w) => update({ w })} />
+          <NumberField label="进深 Z" value={roof.d} min={0.5} max={200} step={0.2} suffix="m" onChange={(d) => update({ d })} />
           <NumberField
             label="旋转"
             value={(roof.rot * 180) / Math.PI}
@@ -663,10 +680,10 @@ function RoofFields({ roof, update }: { roof: RoofEntity; update: Update }) {
             onChange={(degrees) => update({ rot: (degrees * Math.PI) / 180 })}
           />
           <NumberField label="檐口标高" value={roof.eaveY} step={0.1} suffix="m" onChange={(eaveY) => update({ eaveY })} />
-          <NumberField label="坡度" value={roof.pitch} min={0} max={70} step={1} suffix="°" precision={0} onChange={(pitch) => update({ pitch })} />
+          <NumberField label="坡度" value={roof.pitch} min={0} max={70} step={1} suffix="°" precision={2} onChange={(pitch) => update({ pitch })} />
           <NumberField label="挑檐" value={roof.overhang} min={0} max={2} step={0.05} suffix="m" onChange={(overhang) => update({ overhang })} />
         </div>
-        <p className="micro-hint">调整坡度时，屋脊高度会实时变化。</p>
+        <p className="micro-hint">宽度和进深已包含挑檐。修改挑檐时，屋面四边会同步伸缩。</p>
       </Section>
       <Section title="屋面材质">
         <div className="finish-grid">
@@ -691,6 +708,8 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
   const model = getModel(entity.modelId)
   const asset = useEditor((state) => state.doc.customAssets.find((item) => item.id === entity.modelId))
   const toast = useRuntime((state) => state.toast)
+  const unit = useEditor((state) => state.settings.lengthUnit)
+  const modelHeight = model?.height ?? asset?.height
   const rule = model?.placement ?? 'any'
   const ruleLabel =
     rule === 'indoor'
@@ -704,12 +723,12 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
             : '任意位置'
   const stairLike = /(stair|escalator|elevator)/.test(entity.modelId)
   const footprint = model?.footprint ?? asset?.footprint ?? [2.4, 2.4]
+  const [width, height, depth] = objectSize(entity, footprint, modelHeight ?? 1)
   const cutOpening = (allAbove: boolean) => {
     const result = cutFloorOpening({
       x: entity.x,
       z: entity.z,
-      width: footprint[0] * entity.scale,
-      depth: footprint[1] * entity.scale,
+      width, depth,
       rot: entity.rot,
       fromLevelId: entity.levelId,
       allAbove,
@@ -724,28 +743,22 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
     <>
       <Section title="变换">
         <div className="field-grid two">
-          <NumberField label="位置 X" value={entity.x} step={0.1} suffix="m" onChange={(x) => update({ x })} />
-          <NumberField label="位置 Z" value={entity.z} step={0.1} suffix="m" onChange={(z) => update({ z })} />
-          <NumberField
-            label="旋转"
-            value={(entity.rot * 180) / Math.PI}
-            step={5}
-            suffix="°"
-            precision={1}
-            onChange={(degrees) => update({ rot: (degrees * Math.PI) / 180 })}
-          />
-          <NumberField label="缩放" value={entity.scale} min={0.1} max={10} step={0.05} precision={2} onChange={(scale) => update({ scale })} />
-          <NumberField
-            label="高度缩放"
-            value={entity.scaleY ?? 1}
-            min={0.2}
-            max={6}
-            step={0.05}
-            precision={2}
-            onChange={(scaleY) => update({ scaleY })}
-          />
+          <NumberField label="位置 X" value={entity.x} step={0.001} suffix="m" onChange={(x) => update({ x })} />
+          <NumberField label="位置 Z" value={entity.z} step={0.001} suffix="m" onChange={(z) => update({ z })} />
+          <NumberField label="离地高度" value={entity.offsetY ?? 0} step={0.001} suffix="m" onChange={offsetY => update({offsetY})} />
+          <NumberField label="旋转" value={entity.rot * 180 / Math.PI} step={1} suffix="°" precision={3}
+            onChange={degrees => update({ rot: degrees * Math.PI / 180 })} />
         </div>
       </Section>
+      <Section title="局部尺寸">
+        <div className="field-grid two">
+          <NumberField label="宽度 X" value={width} min={0.001} step={0.001} suffix="m" onChange={v => update({scaleX: v / (entity.scale * footprint[0])})} />
+          <NumberField label="进深 Z" value={depth} min={0.001} step={0.001} suffix="m" onChange={v => update({scaleZ: v / (entity.scale * footprint[1])})} />
+          {modelHeight && <NumberField label="高度 Y" value={height} min={0.001} step={0.001} suffix="m" onChange={v => update({scaleY: v / (entity.scale * modelHeight)})} />}
+          <NumberField label="整体缩放" value={entity.scale} min={0.1} max={10} step={0.01} precision={4} onChange={scale => update({scale})} />
+        </div>
+      </Section>
+      <p className="micro-hint">宽、深、高按模型标称尺寸沿单轴缩放。离地高度相对于所属楼层。</p>
       {stairLike && (
         <Section title="楼层洞口 / 楼梯井">
           <div className="button-row">
@@ -771,108 +784,22 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
         <div className="readout-row">
           <span>占地尺寸</span>
           <strong>
-            {model ? `${model.footprint[0].toFixed(2)} × ${model.footprint[1].toFixed(2)} m` : asset ? `${asset.footprint[0].toFixed(2)} × ${asset.footprint[1].toFixed(2)} m` : '—'}
+            {model || asset ? formatSize(width, depth, unit) : '—'}
           </strong>
         </div>
         <div className="readout-row">
           <span>高度</span>
-          <strong>{model ? `${model.height.toFixed(2)} m` : asset ? `${asset.height.toFixed(2)} m` : '—'}</strong>
+          <strong>{modelHeight ? formatLength(height, unit) : '—'}</strong>
         </div>
         <div className="readout-row">
           <span>放置约束</span>
           <strong>{ruleLabel}</strong>
         </div>
         <p className="micro-hint">
-          使用红/青色半透明预览确认是否可放置；实体与墙体、家具发生重叠时会显示红色禁止预览。
+          放置时可检查半透明预览，红色提示表示发生冲突。
         </p>
       </Section>
     </>
-  )
-}
-
-function InspectorEmpty() {
-  const perf = useRuntime((state) => state.perf)
-  const doc = useEditor((state) => state.doc)
-  const counts = Object.values(doc.entities).reduce(
-    (result, entity) => {
-      if (entity.kind === 'wall') result.walls++
-      else if (entity.kind === 'opening') result.openings++
-      else if (entity.kind === 'path') result.paths++
-      else if (entity.kind === 'slab' || entity.kind === 'roof') result.surfaces++
-      else if (entity.kind === 'building') result.buildings++
-      else result.objects++
-      return result
-    },
-    { walls: 0, openings: 0, paths: 0, surfaces: 0, objects: 0, buildings: 0 },
-  )
-
-  return (
-    <aside className="inspector" data-ui-scope="inspector">
-      <div className="inspector-empty">
-        <span className="empty-illustration">
-          <MousePointer2 size={22} />
-        </span>
-        <span className="eyebrow">INSPECTOR</span>
-        <h2>未选择构件</h2>
-        <p>在场景中点击任意墙体、门窗、家具或路径，即可在此编辑尺寸、材质与位置。</p>
-        <div className="insight-list">
-          <div>
-            <span>双击构件</span>
-            <strong>相机聚焦</strong>
-          </div>
-          <div>
-            <span>R / 1 / 2</span>
-            <strong>旋转 · 切换变换模式</strong>
-          </div>
-          <div>
-            <span>红色预览</span>
-            <strong>不可放置</strong>
-          </div>
-        </div>
-        <div className="empty-stat">
-          <Gauge size={16} />
-          <span>
-            {perf.fps} FPS · {perf.drawCalls} draw calls · {(perf.triangles / 1000).toFixed(0)}k tris
-          </span>
-        </div>
-      </div>
-      <div className="inspector-scroll">
-        <Section title="场景构成">
-          <div className="metric-grid">
-            <div className="metric-cell"><span>家具物件</span><strong>{counts.objects}</strong></div>
-            <div className="metric-cell"><span>墙体</span><strong>{counts.walls}</strong></div>
-            <div className="metric-cell"><span>门窗</span><strong>{counts.openings}</strong></div>
-            <div className="metric-cell"><span>路径</span><strong>{counts.paths}</strong></div>
-            <div className="metric-cell"><span>屋顶 / 楼板</span><strong>{counts.surfaces}</strong></div>
-            <div className="metric-cell"><span>整栋建筑</span><strong>{counts.buildings}</strong></div>
-            <div className="metric-cell"><span>楼层</span><strong>{doc.levels.length}</strong></div>
-          </div>
-        </Section>
-        <Section title="实时渲染">
-          <div className="perf-bars">
-            <div>
-              <span>帧率</span>
-              <strong className={perf.fps >= 50 ? 'good' : perf.fps >= 30 ? 'warn' : 'bad'}>{perf.fps} FPS</strong>
-            </div>
-            <div>
-              <span>Draw calls</span>
-              <strong>{perf.drawCalls}</strong>
-            </div>
-            <div>
-              <span>三角面</span>
-              <strong>{perf.triangles.toLocaleString()}</strong>
-            </div>
-          </div>
-        </Section>
-        <div className="info-card">
-          <Box size={18} />
-          <div>
-            <strong>性能建议</strong>
-            <p>大型城市可关闭实时阴影，或使用楼层隔离来减少可见物体。重复家具共享几何体与材质。</p>
-          </div>
-        </div>
-      </div>
-    </aside>
   )
 }
 
@@ -898,11 +825,35 @@ export function Inspector() {
   const select = useEditor((state) => state.select)
   const beginHistory = useEditor((state) => state.beginHistory)
 
-  if (!entity || !selectedId) return <InspectorEmpty />
+  if (!entity || !selectedId) return <ProjectBrowser />
 
-  const update: Update = (patch, history = true) => updateEntity(entity.id, patch, history)
+  const update: Update = (patch, history = true) => {
+    const doc = useEditor.getState().doc
+    const next = { ...entity, ...patch } as Entity
+    const warn = (message: string) => useRuntime.getState().toast(message, 'warn')
+    if (next.kind === 'wall' && (patch.a || patch.b || patch.levelId || patch.thickness || patch.height)) {
+      const error = useEditor.getState().editWall(next, history)
+      if (error) warn(error)
+      return
+    } else if (next.kind === 'opening') {
+      const wall = doc.entities[next.wallId]
+      if (wall?.kind !== 'wall') return warn('所属墙体不存在')
+      const check = checkOpeningPlacement(wall, next.offset, next.width, next.height, next.sill, Object.values(doc.entities), next.id)
+      if (!check.valid) return warn(check.reason)
+    } else if (next.kind === 'object' && entity.kind === 'object' && (patch.scale || patch.scaleX || patch.scaleZ)) {
+      const error = checkWorktopResize(entity, next, Object.values(doc.entities))
+      if (error) return warn(error)
+    } else if (next.kind === 'slab' && entity.kind === 'slab') {
+      if (patch.holes === undefined) next.holes = moveSlabHoles(entity, next)
+      const error = checkSlabHoles(next)
+      if (error) return warn(error)
+    } else if (next.kind === 'path' && patch.points) {
+      const check = checkPathPlacement(next, Object.values(doc.entities), next.id)
+      if (!check.valid) return warn(check.reason)
+    }
+    updateEntity(entity.id, patch, history)
+  }
   const begin = () => beginHistory(`${entityDisplayName(entity)}属性`)
-  const Icon = entityIcon(entity)
   const typeLine =
     entity.kind === 'path'
       ? pathTypeLabel(entity.pathType)
@@ -915,10 +866,11 @@ export function Inspector() {
             : entityDisplayName(entity)
 
   return (
-    <aside className="inspector" data-ui-scope="inspector">
+    <aside key={selectedId} className="inspector" data-ui-scope="inspector">
+      <button type="button" className="browser-return" onClick={() => select(null)}><ChevronLeft size={15} />项目浏览器　/　构件属性</button>
       <div className="inspector-head">
         <span className="inspector-icon">
-          <Icon size={18} />
+          {createElement(entityIcon(entity), { size: 18 })}
         </span>
         <div className="inspector-title">
           <span className="eyebrow">{kindEyebrow(entity)}</span>
@@ -942,6 +894,15 @@ export function Inspector() {
         </div>
 
         <LevelSelect entity={entity} update={update} />
+        {(entity.kind === 'slab' || entity.kind === 'roof' || entity.kind === 'building') && (
+          <Section title="定位">
+            <div className="field-grid two">
+              <NumberField label="中心 X" value={entity.x} step={0.001} suffix="m" onChange={(x) => update({ x })} />
+              <NumberField label="中心 Z" value={entity.z} step={0.001} suffix="m" onChange={(z) => update({ z })} />
+            </div>
+            {entity.kind === 'building' && <NumberField label="旋转" value={entity.rot * 180 / Math.PI} step={1} suffix="°" onChange={(degrees) => update({ rot: degrees * Math.PI / 180 })} />}
+          </Section>
+        )}
 
         {entity.kind === 'wall' && <WallFields wall={entity} update={update} />}
         {entity.kind === 'opening' && <OpeningFields opening={entity} update={update} begin={begin} />}

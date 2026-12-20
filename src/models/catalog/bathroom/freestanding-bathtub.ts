@@ -1,7 +1,7 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { drain } from '../../plumbing'
+import { C, box, cyl, defineModel, lathe, rbox, tube } from '../../kit'
 
 const PORCELAIN = '#f2efe7'
-const BASIN = '#deddd4'
 const INK_SEAM = '#3a3a39'
 
 export default defineModel({
@@ -10,53 +10,34 @@ export default defineModel({
   category: 'bathroom',
   tags: ['freestanding bathtub', 'oval tub', 'soaking tub', '独立浴缸', '椭圆浴缸', '泡澡', '卫浴'],
   footprint: [1.8, 0.9],
-  height: 0.65,
+  height: 0.668,
   placement: 'indoor',
   parts: [
-    // recessed shadow plinth and levelling feet
-    rbox(1.12, 0.05, 0.5, 0.2, 0, 0.025, -0.01, C.ink, { mat: 'matte' }),
-    cyl(0.026, 0.032, 0.05, -0.63, 0.025, 0.18, C.blackMetal, { mat: 'metal' }, 14),
-    cyl(0.026, 0.032, 0.05, 0.63, 0.025, 0.18, C.blackMetal, { mat: 'metal' }, 14),
-    cyl(0.026, 0.032, 0.05, -0.63, 0.025, -0.2, C.blackMetal, { mat: 'metal' }, 14),
-    cyl(0.026, 0.032, 0.05, 0.63, 0.025, -0.2, C.blackMetal, { mat: 'metal' }, 14),
-
-    // stacked oval shell: wide base tapering to a slender rim
-    rbox(1.46, 0.24, 0.66, 0.3, 0, 0.17, -0.01, PORCELAIN, { mat: 'gloss' }),
-    rbox(1.58, 0.14, 0.74, 0.34, 0, 0.34, -0.01, PORCELAIN, { mat: 'gloss' }),
-    rbox(1.64, 0.13, 0.8, 0.37, 0, 0.475, -0.01, PORCELAIN, { mat: 'gloss' }),
-
-    // rim ring leaves the centre open so the water reads as recessed
-    rbox(1.64, 0.028, 0.09, 0.03, 0, 0.554, 0.345, PORCELAIN, { mat: 'gloss' }),
-    rbox(1.64, 0.028, 0.09, 0.03, 0, 0.554, -0.365, PORCELAIN, { mat: 'gloss' }),
-    rbox(0.09, 0.028, 0.62, 0.03, -0.775, 0.554, -0.01, PORCELAIN, { mat: 'gloss' }),
-    rbox(0.09, 0.028, 0.62, 0.03, 0.775, 0.554, -0.01, PORCELAIN, { mat: 'gloss' }),
-    rbox(1.46, 0.008, 0.62, 0.26, 0, 0.544, -0.01, BASIN, { mat: 'ceramic' }),
-    rbox(1.4, 0.006, 0.56, 0.22, 0, 0.5495, -0.01, C.water, { mat: 'gloss', opacity: 0.9 }),
-    torus(0.22, 0.003, -0.28, 0.553, -0.02, C.glass, { mat: 'gloss', opacity: 0.65, rot: [Math.PI / 2, 0, 0] }, 32),
-    torus(0.12, 0.0025, 0.3, 0.553, 0.03, C.glass, { mat: 'gloss', opacity: 0.55, rot: [Math.PI / 2, 0, 0] }, 24),
-
-    // chrome waste and overflow
-    cyl(0.04, 0.04, 0.005, -0.5, 0.555, -0.01, C.steel, { mat: 'metal' }, 24),
-    torus(0.04, 0.0045, -0.5, 0.556, -0.01, C.steel, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 24),
-    box(0.032, 0.002, 0.005, -0.5, 0.5575, -0.01, C.blackMetal, { mat: 'metal' }),
-    cyl(0.03, 0.03, 0.008, 0.5, 0.555, -0.316, C.steel, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 24),
-    box(0.04, 0.003, 0.004, 0.5, 0.555, -0.311, C.blackMetal, { mat: 'metal' }),
-
+    lathe([[0,0],[0.545,0],[0.545,0.045],[0,0.045]], 0, 0, -0.01, C.ink, { mat: 'matte' }, 0.5),
+    lathe([[0,0.044],[0.57,0.044],[0.6,0.047],[0.638,0.062],[0.675,0.089],
+      [0.709,0.13],[0.753,0.21],[0.793,0.33],[0.82,0.446],[0.838,0.549],
+      [0.838,0.56],[0.83,0.567],[0.816,0.568],[0.792,0.568],[0.782,0.561],
+      [0.776,0.544],[0.752,0.411],[0.717,0.289],[0.671,0.199],[0.631,0.155],
+      [0.59,0.13],[0.536,0.118],[0.513,0.116],[0,0.116]],
+      0, 0, -0.01, PORCELAIN, { mat: 'gloss' }, 0.51),
+    ...drain(-0.435, 0.116, -0.01, 0.036),
+    rbox(0.124,0.018,0.008,0.003, 0,0.486,-0.399, C.steel, { mat: 'metal' }),
+    box(0.11,0.006,0.002, 0,0.486,-0.3945, C.graphite),
     // floor-standing brass filler
     cyl(0.05, 0.055, 0.014, 0.845, 0.007, 0.28, C.brass, { mat: 'metal' }, 24),
     cyl(0.019, 0.022, 0.588, 0.845, 0.308, 0.28, C.brass, { mat: 'metal' }, 20),
     cyl(0.025, 0.025, 0.022, 0.845, 0.12, 0.28, C.brass, { mat: 'metal' }, 16),
-    sphere(0.024, 0.845, 0.626, 0.28, C.brass, { mat: 'metal' }, 20),
-    cyl(0.015, 0.015, 0.2, 0.745, 0.626, 0.28, C.brass, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 16),
-    cyl(0.016, 0.014, 0.073, 0.645, 0.5895, 0.28, C.brass, { mat: 'metal' }, 16),
-    torus(0.017, 0.0035, 0.645, 0.552, 0.28, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 16),
+    tube([[0.845,0.57,0.28],[0.845,0.612,0.28],[0.822,0.638,0.264],
+      [0.784,0.641,0.247],[0.594,0.641,0.168],[0.572,0.626,0.158],[0.57,0.591,0.157]], 0.015, C.brass),
+    cyl(0.017,0.017,0.014,0.57,0.592,0.157,C.brass,{ mat:'metal' },24),
+    cyl(0.013,0.013,0.003,0.57,0.584,0.157,C.graphite,{ mat:'metal' },24),
     cyl(0.011, 0.011, 0.05, 0.845, 0.48, 0.305, C.brass, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 12),
     rbox(0.055, 0.012, 0.012, 0.005, 0.845, 0.48, 0.345, C.brass, { mat: 'metal' }),
 
     // oak bath tray spanning the rim
-    rbox(0.26, 0.014, 0.03, 0.005, -0.34, 0.575, 0.345, C.birch, { mat: 'wood' }),
-    rbox(0.26, 0.014, 0.03, 0.005, -0.34, 0.575, -0.365, C.birch, { mat: 'wood' }),
-    rbox(0.24, 0.016, 0.72, 0.006, -0.34, 0.588, -0.01, C.oak, { mat: 'wood' }),
+    rbox(0.24, 0.014, 0.05, 0.005, -0.34, 0.575, 0.366, C.birch, { mat: 'wood' }),
+    rbox(0.24, 0.014, 0.05, 0.005, -0.34, 0.575, -0.386, C.birch, { mat: 'wood' }),
+    rbox(0.24, 0.016, 0.816, 0.006, -0.34, 0.588, -0.01, C.oak, { mat: 'wood' }),
     box(0.004, 0.002, 0.7, -0.42, 0.5965, -0.01, C.walnut, { mat: 'wood' }),
     box(0.004, 0.002, 0.7, -0.26, 0.5965, -0.01, C.walnut, { mat: 'wood' }),
 
@@ -74,8 +55,8 @@ export default defineModel({
     cyl(0.03, 0.03, 0.01, -0.3, 0.651, 0.28, C.brass, { mat: 'metal' }, 20),
 
     // folded hand towel hooked over the near rim
-    rbox(0.26, 0.02, 0.12, 0.008, 0.3, 0.578, 0.345, C.linen, { mat: 'fabric' }),
-    rbox(0.26, 0.2, 0.018, 0.006, 0.3, 0.46, 0.4, C.linen, { mat: 'fabric' }),
-    box(0.25, 0.012, 0.006, 0.3, 0.38, 0.4105, C.blush),
+    rbox(0.26, 0.02, 0.14, 0.008, 0.3, 0.578, 0.37, C.linen, { mat: 'fabric' }),
+    rbox(0.26, 0.2, 0.018, 0.006, 0.3, 0.472, 0.431, C.linen, { mat: 'fabric' }),
+    box(0.25, 0.012, 0.006, 0.3, 0.391, 0.441, C.blush),
   ],
 })

@@ -1,18 +1,20 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { C, box, cyl, defineModel, rbox, sphere, torus, tube } from '../../kit'
 
 const paint = '#63745f'
 const chrome = C.steel
 const dark = '#2f3437'
 const wicker = '#b08a5c'
 
-// wheel with tyre, rim, hub and three crossed spoke rods
+// Stagger the spoke heads on alternate hub flanges and cross at the rim.
 const wheel = (z: number) => [
   torus(0.3, 0.02, 0, 0.32, z, dark, { mat: 'matte', rot: [0, Math.PI / 2, 0] }, 28),
-  torus(0.26, 0.012, 0, 0.32, z, chrome, { mat: 'metal', rot: [0, Math.PI / 2, 0] }, 28),
-  cyl(0.028, 0.028, 0.08, 0, 0.32, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 12),
-  cyl(0.004, 0.004, 0.5, 0, 0.32, z, chrome, { mat: 'metal' }, 6),
-  cyl(0.004, 0.004, 0.5, 0, 0.32, z, chrome, { mat: 'metal', rot: [Math.PI / 3, 0, 0] }, 6),
-  cyl(0.004, 0.004, 0.5, 0, 0.32, z, chrome, { mat: 'metal', rot: [-Math.PI / 3, 0, 0] }, 6),
+  torus(0.274, 0.009, 0, 0.32, z, chrome, { mat: 'metal', rot: [0, Math.PI / 2, 0] }, 48),
+  cyl(0.028, 0.028, 0.08, 0, 0.32, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 20),
+  ...Array.from({ length: 28 }, (_,i) => {
+    const a = i*Math.PI/14, b = a + (i % 4 < 2 ? 0.9 : -0.9)
+    return tube([[(i%2 ? 1 : -1)*0.029,0.32+Math.cos(b)*0.024,z+Math.sin(b)*0.024],
+      [0,0.32+Math.cos(a)*0.271,z+Math.sin(a)*0.271]],0.0012,chrome)
+  }),
 ]
 
 export default defineModel({
@@ -74,7 +76,8 @@ export default defineModel({
     cyl(0.055, 0.055, 0.008, 0.06, 0.32, -0.57, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 16),
 
     // side stand
-    cyl(0.011, 0.011, 0.38, -0.1, 0.16, -0.475, dark, { mat: 'metal', rot: [0.15, 0, 0.33] }, 8),
+    tube([[-0.05,0.333,-0.46],[-0.17,0.012,-0.52]],0.011,dark),
+    rbox(0.032,0.016,0.048,0.004,-0.17,0.008,-0.52,dark),
 
     // front wicker basket: base, four panels, chrome rim and two stays
     box(0.32, 0.015, 0.24, 0, 0.81, 0.72, wicker, { mat: 'wood' }),
@@ -98,8 +101,8 @@ export default defineModel({
     box(0.012, 0.022, 0.05, 0.118, 0.3, 0.06, '#d99a52', { mat: 'gloss' }),
     box(0.012, 0.022, 0.05, -0.118, 0.46, -0.1, '#d99a52', { mat: 'gloss' }),
     // tyre valve stems at the rims
-    cyl(0.004, 0.004, 0.032, 0, 0.602, 0.57, C.steel, { mat: 'metal' }, 6),
-    cyl(0.004, 0.004, 0.032, 0, 0.602, -0.57, C.steel, { mat: 'metal' }, 6),
+    cyl(0.004, 0.004, 0.032, 0, 0.577, 0.57, C.steel, { mat: 'metal' }, 6),
+    cyl(0.004, 0.004, 0.032, 0, 0.577, -0.57, C.steel, { mat: 'metal' }, 6),
     // quick-release seat clamp around the seat post
     torus(0.017, 0.006, 0, 0.98, -0.14, C.blackMetal, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 10),
     box(0.03, 0.014, 0.02, 0.028, 0.98, -0.14, C.steel, { mat: 'metal' }),

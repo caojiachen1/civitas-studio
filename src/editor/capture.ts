@@ -138,14 +138,14 @@ function presetEye(
     return polarPosition(center, distance, 45, 34)
   }
   const azimuth: Record<string, number> = {
-    north: 0,
+    north: 180,
     east: 90,
-    south: 180,
+    south: 0,
     west: 270,
-    northeast: 45,
-    southeast: 135,
-    southwest: 225,
-    northwest: 315,
+    northeast: 135,
+    southeast: 45,
+    southwest: 315,
+    northwest: 225,
   }
   return polarPosition(center, distance, azimuth[name] ?? 0, 16)
 }
@@ -195,7 +195,7 @@ export async function captureViews(request: CaptureRequest = {}): Promise<{
   if (!scene) throw new Error('场景尚未就绪。')
   await settleScene()
   const focus = resolveCaptureFocus(request)
-  const distance = Math.max(1.6, Math.min(220, request.distance ?? defaultDistance(focus)))
+  const distance = Math.max(0.12, Math.min(480, request.distance ?? defaultDistance(focus)))
   const maxSize = Math.max(96, Math.min(4096, request.maxSize ?? 1024))
   const clean = request.clean ?? true
   const names = (request.views ?? []).filter(isCaptureViewName)

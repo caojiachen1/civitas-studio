@@ -21,7 +21,14 @@ import {
   type SlabStyle,
   type ToolId,
   type Vec2,
+  type WallEntity,
 } from './types'
+import { checkOpeningPlacement, checkWorktopResize, moveWorktopItems, wallJointEdit } from './validation'
+import { dist2 } from './geom'
+import { endPoint, wallAngle, type DimensionField } from './precision'
+import { roofEdit } from './builders/roofs'
+import { footprintOf, siteEntity, siteModel } from './planSize'
+import { checkSlabHoles, moveSlabHoles } from './builders/slabs'
 import { buildLevelCopy } from './plan'
 import {
   cityDocWithInterior,
@@ -122,6 +129,8 @@ export interface EditorState {
   beginHistory: (label?: string) => void
   addEntity: (entity: Entity, history?: boolean) => void
   addEntities: (entities: Entity[], history?: boolean) => void
+  editDimension: (id: string, field: DimensionField, metres: number, fixed: 'a' | 'b') => string | null
+  editWall: (wall: WallEntity, history: boolean, dragOrigin?: EditorDocument) => string | null
   updateEntity: (id: string, patch: Record<string, unknown>, history?: boolean) => void
   removeEntity: (id: string, history?: boolean) => void
   removeEntities: (ids: string[], history?: boolean) => void
@@ -160,6 +169,9 @@ const defaultOptions: PlacementDefaults = {
     railings: true,
   },
   plan: {
+    fixedSize: false,
+    width: 6,
+    depth: 4,
     autoSlab: true,
     autoDoor: true,
     autoWindow: true,
@@ -169,23 +181,44 @@ const defaultOptions: PlacementDefaults = {
 
 const defaultSettings: EditorSettings = {
   gridSnap: true,
+  gridStepMm: 10,
+  lengthUnit: 'mm',
+  showDimensions: true,
+  joinWallEnds: true,
   angleSnap: true,
   showGrid: true,
   showRoofs: true,
   isolateLevel: false,
   planMode: false,
+  planSite: false,
+  sectionHeight: null,
   shadows: true,
   quality: 'auto',
-  visualStyle: 'mono',
+  visualStyle: 'architectural',
+  lineWeight: 1,
+}
+
+function liftBuildingRoofs(state: EditorState, level: Level, top: number) {
+  const entities = { ...state.doc.entities }
+  if (state.buildingSession) {
+    for (const [id, entity] of Object.entries(entities)) {
+      if (entity.kind !== 'roof') continue
+      const roofLevel = state.doc.levels.find((item) => item.id === entity.levelId)
+      if (!roofLevel || Math.abs(roofLevel.elevation - top) > 0.001) continue
+      entities[id] = { ...entity, levelId: level.id, eaveY: entity.eaveY + level.elevation - top }
+    }
+  }
+  return entities
 }
 
 function takeSnapshot(state: EditorState): DocSnapshot {
   return {
     projectName: state.doc.projectName,
-    levels: structuredClone(state.doc.levels),
+    // Store actions replace records and arrays immutably. Reuse unchanged geometry on undo.
+    levels: state.doc.levels,
     activeLevelId: state.doc.activeLevelId,
-    entities: structuredClone(state.doc.entities),
-    entityOrder: [...state.doc.entityOrder],
+    entities: state.doc.entities,
+    entityOrder: state.doc.entityOrder,
   }
 }
 
@@ -207,6 +240,21 @@ function withSnapshot(state: EditorState, snap: DocSnapshot): Partial<EditorStat
   }
 }
 
+function drawsSite(tool: ToolId, model: string | null, slabStyle: SlabStyle) {
+  return tool === 'path' || (tool === 'object' && siteModel(model)) || (tool === 'slab' && slabStyle === 'deck')
+}
+
+// Reveal a tool's geometry before the first preview, even when switching
+// through the catalog, a preset or a floor plan with a suspended 3D cut.
+function settingsForTool(s: EditorState, tool: ToolId, model = s.activeModelId, style = s.toolOptions.slab.style) {
+  const site = drawsSite(tool, model, style)
+  const settings = s.settings
+  const planSite = settings.planSite || (settings.planMode && site)
+  const sectionHeight = site || tool === 'roof' || tool === 'building' ? null : settings.sectionHeight
+  return planSite === settings.planSite && sectionHeight === settings.sectionHeight
+    ? settings : { ...settings, planSite, sectionHeight }
+}
+
 export const useEditor = create<EditorState>()((set, get) => ({
   doc: createBlankDocument(),
   tool: 'select',
@@ -225,6 +273,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   setTool: (tool, modelId = null) =>
     set((s) => ({
       tool,
+      settings: settingsForTool(s, tool, modelId ?? s.activeModelId),
       activeModelId: tool === 'object' ? (modelId ?? s.activeModelId) : null,
       selectedId: tool === 'select' ? s.selectedId : null,
       buildingDraft: tool === 'building' ? s.buildingDraft : null,
@@ -236,6 +285,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const template = getBuildingTemplate(templateId)
     set({
       tool: 'building',
+      settings: settingsForTool(current, 'building'),
       activeModelId: null,
       selectedId: null,
       buildingDraft: {
@@ -257,20 +307,29 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   setCityOptions: (patch) => set((s) => ({ cityOptions: { ...s.cityOptions, ...patch } })),
 
-  setActiveModel: (modelId) => set({ tool: 'object', activeModelId: modelId, selectedId: null }),
+  setActiveModel: (modelId) => set(s => ({ tool: 'object', activeModelId: modelId, selectedId: null,
+    settings: settingsForTool(s, 'object', modelId) })),
 
   select: (id) =>
     set((s) => ({
       selectedId: id,
+      settings: s.settings.planMode && id && siteEntity(s.doc.entities[id]) && !s.settings.planSite
+        ? { ...s.settings, planSite: true } : s.settings,
       tool: id && s.tool === 'erase' ? 'select' : s.tool,
       activeModelId: id ? null : s.activeModelId,
     })),
 
-  setProjectName: (name) =>
-    set((s) => ({ doc: { ...s.doc, projectName: name }, dirty: true, revision: s.revision + 1 })),
+  setProjectName: (name) => {
+    if (!name.trim() || name === get().doc.projectName) return
+    get().beginHistory('重命名')
+    set((s) => ({ doc: { ...s.doc, projectName: name }, dirty: true, revision: s.revision + 1 }))
+  },
 
   setWallDefaults: (patch) => set((s) => ({ toolOptions: { ...s.toolOptions, wall: { ...s.toolOptions.wall, ...patch } } })),
-  setSlabDefaults: (patch) => set((s) => ({ toolOptions: { ...s.toolOptions, slab: { ...s.toolOptions.slab, ...patch } } })),
+  setSlabDefaults: (patch) => set((s) => ({
+    settings: settingsForTool(s, s.tool, s.activeModelId, patch.style),
+    toolOptions: { ...s.toolOptions, slab: { ...s.toolOptions.slab, ...patch } },
+  })),
   setOpeningDefaults: (patch) =>
     set((s) => ({ toolOptions: { ...s.toolOptions, openings: { ...s.toolOptions.openings, ...patch } } })),
   setRoofDefaults: (patch) => set((s) => ({ toolOptions: { ...s.toolOptions, roof: { ...s.toolOptions.roof, ...patch } } })),
@@ -333,7 +392,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       tool: 'select',
       activeModelId: null,
       buildingDraft: null,
-      settings: { ...s.settings, planMode: false },
+      settings: { ...s.settings, planMode: false, planSite: false, sectionHeight: null },
     }))
     return result
   },
@@ -450,7 +509,6 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => ({
       doc: world,
       buildingSession: session,
-      activeLevelId: world.levels[0].id,
       selectedId: null,
       tool: 'select',
       activeModelId: null,
@@ -458,7 +516,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       past: [],
       future: [],
       revision: s.revision + 1,
-      settings: { ...s.settings, planMode: false },
+      settings: { ...s.settings, planMode: false, planSite: false, sectionHeight: null },
     }))
   },
 
@@ -470,7 +528,6 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => ({
       doc: city,
       buildingSession: null,
-      activeLevelId: session.cityLevelId,
       selectedId: session.buildingId,
       tool: 'select',
       activeModelId: null,
@@ -479,7 +536,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       future: [],
       revision: s.revision + 1,
       dirty: true,
-      settings: { ...s.settings, planMode: false },
+      settings: { ...s.settings, planMode: false, planSite: false, sectionHeight: null },
     }))
   },
 
@@ -496,6 +553,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
       return {
         tool: 'path',
         selectedId: null,
+        activeModelId: null,
+        settings: settingsForTool(s, 'path'),
         toolOptions: {
           ...s.toolOptions,
           path: {
@@ -514,9 +573,27 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => ({ toolOptions: { ...s.toolOptions, openings: { ...s.toolOptions.openings, windowStyle: style } } })),
   setRoofStyle: (style) =>
     set((s) => ({ toolOptions: { ...s.toolOptions, roof: { ...s.toolOptions.roof, style } } })),
-  setSlabStyle: (style) =>
-    set((s) => ({ toolOptions: { ...s.toolOptions, slab: { ...s.toolOptions.slab, style } } })),
-  patchSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
+  setSlabStyle: (style) => get().setSlabDefaults({style}),
+  patchSettings: (patch) => set(s => {
+    const settings = { ...s.settings, ...patch }
+    if (settings.sectionHeight !== null && (!Number.isFinite(settings.sectionHeight) || settings.sectionHeight <= 0)) {
+      settings.sectionHeight = null
+    }
+    const selectedSite = siteEntity(s.doc.entities[s.selectedId ?? ''])
+    const drawingSite = drawsSite(s.tool, s.activeModelId, s.toolOptions.slab.style)
+    if (patch.planMode && patch.planSite === undefined && (drawingSite || selectedSite ||
+        !Object.values(s.doc.entities).some(e => e.kind === 'wall' && e.levelId === s.doc.activeLevelId))) {
+      settings.planSite = true
+    }
+    const hideSite = settings.planMode && patch.planSite === false
+    const exitPlan = patch.planMode === false && (s.tool === 'plan' || s.tool === 'measure')
+    return {
+      settings,
+      selectedId: hideSite && selectedSite ? null : s.selectedId,
+      activeModelId: hideSite && drawingSite ? null : s.activeModelId,
+      tool: exitPlan || (hideSite && drawingSite) ? 'select' : s.tool,
+    }
+  }),
 
   beginHistory: (label = '编辑') =>
     set((s) => ({
@@ -527,6 +604,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   addEntity: (entity, history = true) => {
     if (history) get().beginHistory('添加')
     set((s) => ({
+      settings: s.settings.planMode && !s.settings.planSite && siteEntity(entity) ? { ...s.settings, planSite:true } : s.settings,
       doc: {
         ...s.doc,
         entities: { ...s.doc.entities, [entity.id]: entity },
@@ -544,6 +622,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       const map = { ...s.doc.entities }
       for (const entity of entities) map[entity.id] = entity
       return {
+        settings: s.settings.planMode && !s.settings.planSite && entities.some(siteEntity) ? { ...s.settings, planSite:true } : s.settings,
         doc: { ...s.doc, entities: map, entityOrder: [...s.doc.entityOrder, ...entities.map((e) => e.id)] },
         revision: s.revision + 1,
         dirty: true,
@@ -551,15 +630,84 @@ export const useEditor = create<EditorState>()((set, get) => ({
     })
   },
 
+  editDimension: (id, field, metres, fixed) => {
+    const state = get()
+    const entity = state.doc.entities[id]
+    if (!Number.isFinite(metres) || metres <= 0) return '请输入有效的正长度'
+    if (entity?.kind === 'wall' && field === 'length') {
+      if (metres < 0.25 || metres > 1000) return '请输入 250 mm 至 1000 m 的墙长'
+      const moving = fixed === 'a' ? 'b' : 'a'
+      const point = endPoint(entity[fixed], metres, wallAngle(entity[fixed], entity[moving]))
+      return state.editWall({ ...entity, [moving]: point }, true)
+    }
+    if (field === 'sizeX' || field === 'sizeZ') {
+      const width = field === 'sizeX'
+      if (entity?.kind === 'slab') {
+        if (metres < 0.3 || metres > 200) return '楼板边长应在 300 mm 至 200 m 之间'
+        const patch = width ? { w: metres } : { d: metres }
+        const error = checkSlabHoles({ ...entity, ...patch })
+        if (error) return error
+        state.updateEntity(id, patch, true)
+        return null
+      }
+      if (entity?.kind !== 'object') return '请选择构件或楼板'
+      const size = footprintOf(state.doc, entity)
+      if (!size) return '找不到构件的原始尺寸'
+      if (metres < 0.001 || metres > 1000) return '构件尺寸应在 1 mm 至 1000 m 之间'
+      const factor = metres / (entity.scale * size[width ? 0 : 1])
+      if (!Number.isFinite(factor) || factor <= 0) return '构件比例无效'
+      const patch = width ? { scaleX: factor } : { scaleZ: factor }
+      const error = checkWorktopResize(entity, { ...entity, ...patch }, Object.values(state.doc.entities))
+      if (error) return error
+      state.updateEntity(id, patch, true)
+      return null
+    }
+    if (entity?.kind !== 'opening' || field === 'length') return '此标注无法修改'
+    const wall = state.doc.entities[entity.wallId]
+    if (wall?.kind !== 'wall') return '找不到所属墙体'
+    const width = field === 'width' ? metres : entity.width
+    if (field === 'width' && width < 0.3) return '洞口宽度不能小于 300 mm'
+    const offset = field === 'startGap' ? metres + width / 2
+      : field === 'endGap' ? dist2(wall.a, wall.b) - metres - width / 2 : entity.offset
+    const check = checkOpeningPlacement(wall, offset, width, entity.height, entity.sill, Object.values(state.doc.entities), id)
+    if (!check.valid) return check.reason
+    state.updateEntity(id, { offset, width }, true)
+    return null
+  },
+
+  editWall: (wall, history, dragOrigin) => {
+    const state = get()
+    // Resolve joint membership at pointer-down. Snapping past a new corner must
+    // not attach that corner to the rest of this drag.
+    const source = dragOrigin ?? state.doc
+    const before = source.entities[wall.id]
+    if (before?.kind !== 'wall') return '墙体不存在'
+    const edit = wallJointEdit(before, wall, Object.values(source.entities), state.settings.joinWallEnds)
+    if (!edit.valid) return edit.reason
+    if (history) state.beginHistory('调整墙体')
+    const entities = { ...state.doc.entities }
+    for (const [id, changed] of edit.changes) entities[id] = changed
+    set({ doc: { ...state.doc, entities }, revision: state.revision + 1, dirty: true })
+    return null
+  },
+
   updateEntity: (id, patch, history = false) => {
     const existing = get().doc.entities[id]
     if (!existing) return
+    if (existing.kind === 'roof') patch = roofEdit(existing, patch, get().doc.levels)
+    if (existing.kind === 'slab' && existing.holes?.length && patch.holes === undefined) {
+      patch = { ...patch, holes: moveSlabHoles(existing, { ...existing, ...patch }) }
+    }
+    const updated = { ...existing, ...patch } as Entity
+    const supported = existing.kind === 'object' && updated.kind === 'object'
+      ? Object.fromEntries(moveWorktopItems(existing, updated, Object.values(get().doc.entities))) : {}
     if (history) get().beginHistory('修改')
     set((s) => ({
       doc: {
         ...s.doc,
-        entities: { ...s.doc.entities, [id]: { ...existing, ...patch } as Entity },
+        entities: { ...s.doc.entities, ...supported, [id]: updated },
       },
+      settings: s.settings.planMode && !s.settings.planSite && siteEntity(updated) ? { ...s.settings, planSite:true } : s.settings,
       revision: s.revision + 1,
       dirty: true,
     }))
@@ -608,6 +756,9 @@ export const useEditor = create<EditorState>()((set, get) => ({
     } else if (clone.kind === 'slab' || clone.kind === 'roof') {
       clone.x += 0.7
       clone.z += 0.7
+      if (source.kind === 'slab' && clone.kind === 'slab') {
+        clone.holes = moveSlabHoles(source, clone)?.map((hole) => ({ ...hole, id: uid('hole') }))
+      }
     } else if (clone.kind === 'building') {
       clone.x += clone.width + 4
       clone.name = `${clone.name} 副本`
@@ -617,16 +768,16 @@ export const useEditor = create<EditorState>()((set, get) => ({
     } else if (clone.kind === 'path') {
       clone.points = clone.points.map((p) => [p[0] + 0.7, p[1] + 0.7] as [number, number])
     }
-    set((prev) => ({
-      doc: {
-        ...prev.doc,
-        entities: { ...prev.doc.entities, [clone.id]: clone },
-        entityOrder: [...prev.doc.entityOrder, clone.id],
-      },
-      selectedId: clone.id,
-      revision: prev.revision + 1,
-      dirty: true,
-    }))
+    const copies: Entity[] = [clone]
+    if (clone.kind === 'wall') {
+      for (const entity of Object.values(s.doc.entities)) {
+        if (entity.kind === 'opening' && entity.wallId === source.id) {
+          copies.push({ ...entity, id: uid('opening'), wallId: clone.id })
+        }
+      }
+    }
+    s.addEntities(copies, false)
+    s.select(clone.id)
   },
 
   undo: () =>
@@ -653,29 +804,22 @@ export const useEditor = create<EditorState>()((set, get) => ({
       }
     }),
 
-  setActiveLevel: (id) =>
-    set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null })),
+  setActiveLevel: (id) => {
+    if (!get().doc.levels.some((level) => level.id === id)) return
+    set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null }))
+  },
 
   addLevel: (history = true) => {
     if (history) get().beginHistory('新增楼层')
     set((s) => {
-      const top = s.doc.levels.reduce((max, l) => Math.max(max, l.elevation), 0)
+      const top = Math.max(...s.doc.levels.map((level) => level.elevation))
       const step = s.buildingSession?.floorHeight ?? LEVEL_HEIGHT
       const level: Level = {
         id: uid('level'),
         name: `第${s.doc.levels.length + 1}层`,
         elevation: top + step,
       }
-      let entities = s.doc.entities
-      if (s.buildingSession) {
-        entities = { ...entities }
-        for (const [id, entity] of Object.entries(entities)) {
-          if (entity.kind !== 'roof') continue
-          const roofLevel = s.doc.levels.find((item) => item.id === entity.levelId)
-          if (!roofLevel || Math.abs(roofLevel.elevation - top) > 0.001) continue
-          entities[id] = { ...entity, levelId: level.id, eaveY: entity.eaveY + step }
-        }
-      }
+      const entities = s.buildingSession ? liftBuildingRoofs(s, level, top) : s.doc.entities
       return {
         doc: {
           ...s.doc,
@@ -704,13 +848,13 @@ export const useEditor = create<EditorState>()((set, get) => ({
     if (copies.length === 0) return false
     get().beginHistory('复制楼层平面')
     set((s) => {
-      const top = s.doc.levels.reduce((max, level) => Math.max(max, level.elevation), 0)
+      const top = Math.max(...s.doc.levels.map((level) => level.elevation))
       const level: Level = {
         id: targetId,
         name: `第${s.doc.levels.length + 1}层`,
         elevation: top + (s.buildingSession?.floorHeight ?? LEVEL_HEIGHT),
       }
-      const entities = { ...s.doc.entities }
+      const entities = liftBuildingRoofs(s, level, top)
       for (const entity of copies) entities[entity.id] = entity
       return {
         doc: {
@@ -728,12 +872,26 @@ export const useEditor = create<EditorState>()((set, get) => ({
     return true
   },
 
-  updateLevel: (id, patch) =>
-    set((s) => ({
-      doc: { ...s.doc, levels: s.doc.levels.map((l) => (l.id === id ? { ...l, ...patch } : l)) },
-      revision: s.revision + 1,
-      dirty: true,
-    })),
+  updateLevel: (id, patch) => {
+    const state = get()
+    const level = state.doc.levels.find((item) => item.id === id)
+    if (!level) return
+    const elevation = patch.elevation ?? level.elevation
+    const name = patch.name?.trim() || level.name
+    if (!Number.isFinite(elevation) || (elevation === level.elevation && name === level.name)) return
+    const delta = elevation - level.elevation
+    const entities = { ...state.doc.entities }
+    if (delta) {
+      for (const entity of Object.values(entities)) {
+        if (entity.kind === 'roof' && entity.levelId === id) {
+          entities[entity.id] = { ...entity, eaveY: entity.eaveY + delta }
+        }
+      }
+    }
+    state.beginHistory('修改楼层')
+    const levels = state.doc.levels.map((item) => item.id === id ? { id, name, elevation } : item)
+    set({ doc: { ...state.doc, levels, entities }, revision: state.revision + 1, dirty: true })
+  },
 
   deleteLevel: (id) => {
     const snapshot = get()
@@ -780,7 +938,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       tool: 'select',
       activeModelId: null,
       buildingDraft: null,
-      settings: { ...s.settings, planMode: false },
+      settings: { ...s.settings, planMode: false, planSite: false, sectionHeight: null },
     })),
 
   newProject: (doc = createBlankDocument()) =>
@@ -796,7 +954,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       activeModelId: null,
       buildingDraft: null,
       toolOptions: { ...s.toolOptions, path: { ...s.toolOptions.path, type: 'road' } },
-      settings: { ...s.settings, planMode: false },
+      settings: { ...s.settings, planMode: false, planSite: false, sectionHeight: null },
     })),
 
   markClean: () => set({ dirty: false }),

@@ -107,7 +107,7 @@ export default defineModel({
     ),
     // back-corner downspout and entrance step
     cyl(0.024, 0.024, 2.28, -1.05, 1.17, -0.72, trim, { mat: 'metal' }, 10),
-    cyl(0.026, 0.026, 0.3, -1.05, 0.1, -0.62, trim, { mat: 'metal', rot: [0.9, 0, 0] }, 10),
+    cyl(0.026, 0.026, 0.3, -1.05, 0.17, -0.62, trim, { mat: 'metal', rot: [0.9, 0, 0] }, 10),
     rounded(0.26, 0.08, 0.7, 0.02, -0.88, 0.04, 0.1, C.concrete, { mat: 'stone' }),
 
     // louvered extract vent on the back panel

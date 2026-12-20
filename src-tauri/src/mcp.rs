@@ -1,6 +1,7 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, StatusCode},
+    middleware::{from_fn_with_state, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -21,7 +22,6 @@ use std::{
 use tauri::{AppHandle, Emitter, State as TauriState};
 use tokio::sync::oneshot;
 use tokio_stream::{wrappers::IntervalStream, StreamExt};
-use tower_http::cors::CorsLayer;
 
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +44,7 @@ pub struct CallLog {
 
 pub struct McpManager {
     pending: tokio::sync::Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
-    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    server: tokio::sync::Mutex<Option<Shutdown>>,
     info: Mutex<McpStatus>,
     log: Mutex<VecDeque<CallLog>>,
     counter: AtomicU64,
@@ -54,7 +54,7 @@ impl Default for McpManager {
     fn default() -> Self {
         Self {
             pending: tokio::sync::Mutex::new(HashMap::new()),
-            shutdown: Mutex::new(None),
+            server: tokio::sync::Mutex::new(None),
             info: Mutex::new(McpStatus::default()),
             log: Mutex::new(VecDeque::new()),
             counter: AtomicU64::new(0),
@@ -63,13 +63,6 @@ impl Default for McpManager {
 }
 
 impl McpManager {
-    fn stop(&self) {
-        if let Some(sender) = self.shutdown.lock().unwrap().take() {
-            let _ = sender.send(());
-        }
-        self.info.lock().unwrap().running = false;
-    }
-
     fn status(&self) -> McpStatus {
         let mut info = self.info.lock().unwrap().clone();
         info.log = self.log.lock().unwrap().iter().cloned().collect();
@@ -90,6 +83,7 @@ struct ServerState {
     app: AppHandle,
     manager: Arc<McpManager>,
     token: String,
+    port: u16,
 }
 
 #[tauri::command]
@@ -97,9 +91,22 @@ pub fn mcp_status(manager: TauriState<'_, Arc<McpManager>>) -> McpStatus {
     manager.status()
 }
 
+type Shutdown = oneshot::Sender<oneshot::Sender<()>>;
+
+// Wait for the listener to drop before reusing its port or publishing new status.
+async fn stop_server(shutdown: Option<Shutdown>) {
+    if let Some(shutdown) = shutdown {
+        let (tx, rx) = oneshot::channel();
+        if shutdown.send(tx).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn mcp_stop(manager: TauriState<'_, Arc<McpManager>>) -> Result<McpStatus, String> {
-    manager.stop();
+    let mut server = manager.server.lock().await;
+    stop_server(server.take()).await;
     Ok(manager.status())
 }
 
@@ -110,8 +117,8 @@ pub async fn mcp_start(
     port: u16,
     token: String,
 ) -> Result<McpStatus, String> {
-    manager.stop();
-    tokio::time::sleep(Duration::from_millis(220)).await;
+    let mut server = manager.server.lock().await;
+    stop_server(server.take()).await;
     let base_port = if port == 0 { 8971 } else { port };
     let mut listener = None;
     let mut chosen_port = base_port;
@@ -135,31 +142,34 @@ pub async fn mcp_start(
         app,
         manager: manager_arc.clone(),
         token: token.trim().to_string(),
+        port: chosen_port,
     });
     let router = Router::new()
         .route(
             "/mcp",
-            post(handle_mcp)
-                .get(handle_sse)
-                .delete(handle_delete),
+            post(handle_mcp).get(handle_sse).delete(handle_delete),
         )
         .route("/api", get(handle_discovery))
         .route("/api/tools/{tool}", post(handle_rest_tool))
-        .layer(CorsLayer::permissive())
+        .layer(from_fn_with_state(state.clone(), guard_local_request))
         .with_state(state);
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    *manager_arc.shutdown.lock().unwrap() = Some(shutdown_tx);
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<oneshot::Sender<()>>();
+    *server = Some(shutdown_tx);
     let task_manager = manager_arc.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::select! {
+        let stopped = tokio::select! {
             result = axum::serve(listener, router) => {
                 if let Err(error) = result {
                     eprintln!("mcp server error: {error}");
                 }
+                None
             }
-            _ = shutdown_rx => {}
-        }
+            ack = shutdown_rx => ack.ok()
+        };
         task_manager.info.lock().unwrap().running = false;
+        if let Some(ack) = stopped {
+            let _ = ack.send(());
+        }
     });
     Ok(manager_arc.status())
 }
@@ -182,6 +192,31 @@ pub async fn mcp_respond(
         let _ = sender.send(payload);
     }
     Ok(())
+}
+
+async fn guard_local_request(
+    State(state): State<Arc<ServerState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().authority().map(|v| v.as_str()))
+        .unwrap_or_default();
+    if host != format!("127.0.0.1:{}", state.port) && host != format!("localhost:{}", state.port) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(origin) = headers.get("origin") {
+        if origin.as_bytes() != format!("http://{host}").as_bytes() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if !is_authorized(headers, &state.token) {
+        return unauthorized();
+    }
+    next.run(request).await
 }
 
 fn is_authorized(headers: &HeaderMap, token: &str) -> bool {
@@ -231,10 +266,10 @@ async fn dispatch(
         "tool": tool,
         "args": args,
     });
-    state
-        .app
-        .emit("mcp:request", payload)
-        .map_err(|error| format!("无法把请求发送到编辑器：{error}"))?;
+    if let Err(error) = state.app.emit("mcp:request", payload) {
+        state.manager.pending.lock().await.remove(&id);
+        return Err(format!("无法把请求发送到编辑器：{error}"));
+    }
     match tokio::time::timeout(Duration::from_secs(120), rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("MCP 请求通道已关闭。".to_string()),
@@ -306,7 +341,10 @@ fn tool_content(value: &Value) -> (Vec<Value>, Value) {
     } else {
         "/images"
     };
-    if let Some(images) = structured.pointer_mut(image_path).and_then(|entry| entry.as_array_mut()) {
+    if let Some(images) = structured
+        .pointer_mut(image_path)
+        .and_then(|entry| entry.as_array_mut())
+    {
         for image in images {
             if let Some(object) = image.as_object_mut() {
                 if let Some(data) = object.remove("data") {
@@ -322,14 +360,7 @@ fn tool_content(value: &Value) -> (Vec<Value>, Value) {
     (content, structured)
 }
 
-async fn handle_mcp(
-    State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Response {
-    if !is_authorized(&headers, &state.token) {
-        return unauthorized();
-    }
+async fn handle_mcp(State(state): State<Arc<ServerState>>, Json(payload): Json<Value>) -> Response {
     let id = payload.get("id").cloned();
     let method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("");
     if method.starts_with("notifications/") {
@@ -373,7 +404,10 @@ async fn handle_mcp(
             if name.is_empty() {
                 rpc_error(id, -32602, "tools/call requires params.name")
             } else {
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match call_tool(&state, &name, args).await {
                     Ok(value) => {
                         let is_error = value
@@ -400,13 +434,7 @@ async fn handle_mcp(
     Json(response).into_response()
 }
 
-async fn handle_sse(
-    State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
-) -> Response {
-    if !is_authorized(&headers, &state.token) {
-        return unauthorized();
-    }
+async fn handle_sse() -> Response {
     let stream = IntervalStream::new(tokio::time::interval(Duration::from_secs(20)))
         .map(|_| Ok::<Event, std::convert::Infallible>(Event::default().comment("keepalive")));
     Sse::new(stream)
@@ -418,13 +446,7 @@ async fn handle_delete() -> StatusCode {
     StatusCode::OK
 }
 
-async fn handle_discovery(
-    State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
-) -> Response {
-    if !is_authorized(&headers, &state.token) {
-        return unauthorized();
-    }
+async fn handle_discovery(State(state): State<Arc<ServerState>>) -> Response {
     Json(json!({
         "name": "civitas-studio",
         "version": env!("CARGO_PKG_VERSION"),
@@ -439,13 +461,9 @@ async fn handle_discovery(
 
 async fn handle_rest_tool(
     State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
     Path(tool): Path<String>,
     Json(args): Json<Value>,
 ) -> Response {
-    if !is_authorized(&headers, &state.token) {
-        return unauthorized();
-    }
     match call_tool(&state, &tool, args).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => (

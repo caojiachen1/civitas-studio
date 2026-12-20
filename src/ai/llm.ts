@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import { isTauriHost } from '../editor/platform'
 import { catalogPromptText } from './context'
 import { parsePlanContent } from './planParse'
@@ -105,7 +106,6 @@ async function requestCompletion(settings: AiSettings, messages: LlmMessage[]): 
   const endpoint = endpointFromBase(settings.baseUrl)
   if (!endpoint || !settings.model.trim()) throw new Error('请先在 AI 设置中填写接口地址和模型名称。')
   if (isTauriHost()) {
-    const { invoke } = await import('@tauri-apps/api/core')
     return invoke<string>('ai_chat', {
       baseUrl: endpoint,
       apiKey: settings.apiKey,

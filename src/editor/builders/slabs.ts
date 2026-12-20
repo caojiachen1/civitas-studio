@@ -1,7 +1,9 @@
 import * as THREE from 'three'
-import type { SlabEntity, SlabStyle } from '../types'
+import type { SlabEntity, SlabHole, SlabStyle } from '../types'
+import { obbOverlap } from '../geom'
 import { SLAB_STYLES } from '../types'
 
+const bodyMaterials = new Map<SlabStyle, THREE.MeshStandardMaterial>()
 const topMaterials = new Map<SlabStyle, THREE.MeshStandardMaterial>()
 
 function seededRandom(seed: number) {
@@ -67,6 +69,22 @@ function makeTexture(style: SlabStyle): THREE.CanvasTexture {
       ctx.moveTo(0, i)
       ctx.lineTo(size, i)
       ctx.stroke()
+    }
+  } else if (style === 'slate') {
+    // Four 900 mm tiles per axis. Leave a 3.5 mm joint and darken the bevel.
+    ctx.fillStyle = '#212023'
+    ctx.fillRect(0, 0, size, size)
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+      const shade = 78 + Math.round(rand() * 9)
+      ctx.fillStyle = `rgb(${shade + 3},${shade + 1},${shade})`
+      ctx.fillRect(i * 256 + 1, j * 256 + 1, 255, 255)
+      ctx.strokeStyle = 'rgba(15,14,13,0.79)'
+      ctx.lineWidth = 1
+      ctx.strokeRect(i * 256 + 1.5, j * 256 + 1.5, 254, 254)
+    }
+    for (let i = 0; i < 42000; i++) {
+      ctx.fillStyle = rand() < 0.5 ? 'rgba(222,220,214,0.048)' : 'rgba(0,0,0,0.072)'
+      ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 15, 0.6 + rand() * 1.4)
     }
   } else if (style === 'stone') {
     ctx.fillStyle = '#9f9b8e'
@@ -141,7 +159,7 @@ interface LocalHole {
   rot: number
 }
 
-function localHole(entity: SlabEntity, hole: { x: number; z: number; w: number; d: number; rot?: number }): LocalHole {
+function localHole(entity: Pick<SlabEntity, 'x' | 'z' | 'rot'>, hole: { x: number; z: number; w: number; d: number; rot?: number }): LocalHole {
   const dx = hole.x - entity.x
   const dz = hole.z - entity.z
   const c = Math.cos(entity.rot)
@@ -179,7 +197,36 @@ export function slabHoleFits(
   entity: SlabEntity,
   hole: { x: number; z: number; w: number; d: number; rot?: number },
 ): boolean {
-  return isInsideSlab(localHole(entity, hole), entity)
+  return hole.w > 0.05 && hole.d > 0.05 && isInsideSlab(localHole(entity, hole), entity)
+}
+
+// Holes are serialized in world coordinates. Preserve their local placement on rigid moves.
+export function moveSlabHoles(from: SlabEntity, to: Pick<SlabEntity, 'x' | 'z' | 'rot'>) {
+  if (!from.holes?.length || (from.x === to.x && from.z === to.z && from.rot === to.rot)) return from.holes
+  const angle = to.rot - from.rot
+  const c = Math.cos(angle), s = Math.sin(angle)
+  return from.holes.map((hole) => {
+    const dx = hole.x - from.x, dz = hole.z - from.z
+    return { ...hole, x: to.x + dx * c + dz * s, z: to.z - dx * s + dz * c, rot: hole.rot + angle }
+  })
+}
+
+export function holeContains(outer: SlabHole, inner: SlabHole) {
+  const local = localHole(outer, inner)
+  return holeCorners(local).every(({ x, y }) => Math.abs(x) <= outer.w / 2 + 1e-8 && Math.abs(y) <= outer.d / 2 + 1e-8)
+}
+
+export function checkSlabHoles(slab: SlabEntity): string | null {
+  const bounds = (hole: SlabHole) => ({ ...hole, hw: hole.w / 2, hd: hole.d / 2 })
+  const holes = slab.holes ?? []
+  for (let i = 0; i < holes.length; i++) {
+    const hole = holes[i]
+    if (!slabHoleFits(slab, hole)) return '洞口超出楼板范围，请调整位置或尺寸'
+    for (let j = 0; j < i; j++) {
+      if (hole.id === holes[j].id || obbOverlap(bounds(hole), bounds(holes[j]))) return '洞口不能重叠或相接'
+    }
+  }
+  return null
 }
 
 function slabShape(entity: SlabEntity): { shape: THREE.Shape; holes: number } {
@@ -220,12 +267,17 @@ function slabTopWithHoles(shape: THREE.Shape, tile: number): THREE.BufferGeometr
 
 export function buildSlab(entity: SlabEntity, elevation: number): THREE.Group {
   const def = SLAB_STYLES.find((s) => s.id === entity.style) ?? SLAB_STYLES[0]
+  let bodyMaterial = bodyMaterials.get(def.id)
+  if (!bodyMaterial) {
+    bodyMaterial = new THREE.MeshStandardMaterial({ color: def.color, roughness: def.roughness + 0.05 })
+    bodyMaterials.set(def.id, bodyMaterial)
+  }
   const group = new THREE.Group()
   group.position.set(entity.x, elevation, entity.z)
   group.rotation.y = entity.rot
   group.userData.entityId = entity.id
 
-  const tile = entity.style === 'tile' ? 4 : entity.style === 'wood' || entity.style === 'oak' ? 2.2 : entity.style === 'deck' ? 2.4 : 3.5
+  const tile = entity.style === 'slate' ? 3.6 : entity.style === 'tile' ? 4 : entity.style === 'wood' || entity.style === 'oak' ? 2.2 : entity.style === 'deck' ? 2.4 : 3.5
   const { shape, holes } = slabShape(entity)
 
   if (holes > 0) {
@@ -235,7 +287,7 @@ export function buildSlab(entity: SlabEntity, elevation: number): THREE.Group {
         bevelEnabled: false,
         curveSegments: 1,
       }),
-      new THREE.MeshStandardMaterial({ color: def.color, roughness: def.roughness + 0.05 }),
+      bodyMaterial,
     )
     body.rotation.x = -Math.PI / 2
     body.position.y = -entity.thickness
@@ -253,7 +305,7 @@ export function buildSlab(entity: SlabEntity, elevation: number): THREE.Group {
 
   const body = new THREE.Mesh(
     new THREE.BoxGeometry(entity.w, entity.thickness, entity.d),
-    new THREE.MeshStandardMaterial({ color: def.color, roughness: def.roughness + 0.05 }),
+    bodyMaterial,
   )
   body.position.y = -entity.thickness / 2
   body.castShadow = true
@@ -266,12 +318,5 @@ export function buildSlab(entity: SlabEntity, elevation: number): THREE.Group {
   top.userData.surface = 'floor-top'
   group.add(top)
 
-  const edge = new THREE.Mesh(
-    new THREE.BoxGeometry(entity.w + 0.02, 0.035, entity.d + 0.02),
-    new THREE.MeshStandardMaterial({ color: def.color, roughness: def.roughness }),
-  )
-  edge.position.y = -0.018
-  edge.receiveShadow = true
-  group.add(edge)
   return group
 }

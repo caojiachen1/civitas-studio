@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { placementCard } from './placement'
+import { formatLength, formatSize } from '../editor/precision'
+import { useMemo, useRef, useState } from 'react'
 import {
   Armchair,
   ArrowRight,
@@ -22,6 +24,7 @@ import {
   Paintbrush,
   Plus,
   Rotate3d,
+  Ruler,
   Route,
   Sparkles,
   Trash2,
@@ -47,7 +50,7 @@ import { getEditorScene } from '../editor/engineRef'
 import { createBlankDocument } from '../editor/store'
 import { createSampleDocument, SAMPLE_VIEW } from '../editor/sample'
 import { completeLevelRooms, detectedRoomCount, roomCompletionSummary } from '../editor/plan'
-import { BUILDING_TEMPLATES } from '../editor/buildings'
+import { BUILDING_TEMPLATES, getBuildingTemplate } from '../editor/buildings'
 import { CatalogPanel } from './CatalogPanel'
 import { NumberField, Section, Segmented, Slider, Swatch, Toggle } from './common'
 import type { PanelId } from './panels'
@@ -217,34 +220,39 @@ function LevelRow({ levelId }: { levelId: string }) {
   const deleteLevel = useEditor((state) => state.deleteLevel)
   const duplicateLevel = useEditor((state) => state.duplicateLevel)
   const toast = useRuntime((state) => state.toast)
-  const [name, setName] = useState(level?.name ?? '')
+  const [name, setName] = useState<string | null>(null)
+  const cancelName = useRef(false)
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const active = level?.id === activeLevelId
 
-  useEffect(() => setName(level?.name ?? ''), [level?.name])
-
   if (!level) return null
-  const count = Object.values(entities).filter((entity) => entity.kind !== 'opening' && entity.levelId === levelId).length
+  const count = Object.values(entities).filter((entity) => {
+    const host = entity.kind === 'opening' ? entities[entity.wallId] : entity
+    return host && host.kind !== 'opening' && host.levelId === levelId
+  }).length
 
   return (
     <div className={`level-row ${active ? 'is-active' : ''}`} onClick={() => setActiveLevel(levelId)}>
       <span className="level-radio">{active ? <CircleDot size={15} /> : <span />}</span>
       <span className="level-content">
         <input
-          value={name}
+          value={name ?? level.name}
+          onFocus={() => { cancelName.current = false }}
           onClick={(event) => event.stopPropagation()}
           onChange={(event) => setName(event.target.value)}
           onBlur={() => {
-            const trimmed = name.trim()
-            if (trimmed && trimmed !== level.name) updateLevel(levelId, { name: trimmed })
-            else setName(level.name)
+            const trimmed = name?.trim()
+            if (!cancelName.current && trimmed && trimmed !== level.name) updateLevel(levelId, { name: trimmed })
+            setName(null)
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') event.currentTarget.blur()
+            if (event.key === 'Escape') cancelName.current = true
+            if (event.key === 'Escape' || event.key === 'Enter') event.currentTarget.blur()
           }}
           aria-label="楼层名称"
         />
         <span className="level-meta">
-          标高 {level.elevation.toFixed(2)} m · {count} 个构件
+          标高 {formatLength(level.elevation, unit)} · {count} 个构件
         </span>
       </span>
       <button
@@ -290,12 +298,14 @@ function SelectPanel() {
   const addLevel = useEditor((state) => state.addLevel)
   const levels = useEditor((state) => state.doc.levels)
   const selectedId = useEditor((state) => state.selectedId)
+  const level = useEditor((state) => state.doc.levels.find((item) => item.id === state.doc.activeLevelId))
+  const updateLevel = useEditor((state) => state.updateLevel)
   const entities = useEditor((state) => state.doc.entities)
   const newProject = useEditor((state) => state.newProject)
   const setTool = useEditor((state) => state.setTool)
   const toast = useRuntime((state) => state.toast)
   const perfQuality = useRuntime((state) => state.perf.quality)
-  const [mode, setMode] = useState<'translate' | 'rotate'>('translate')
+  const mode = useRuntime((state) => state.transformMode)
 
   const counts = useMemo(() => {
     const result = { objects: 0, walls: 0, openings: 0, paths: 0, surfaces: 0, buildings: 0 }
@@ -311,7 +321,7 @@ function SelectPanel() {
   }, [entities])
 
   const confirmReset = (message: string) => {
-    if (Object.keys(entities).length === 0) return true
+    if (!useEditor.getState().dirty && !useEditor.getState().buildingSession && Object.keys(entities).length === 0) return true
     return window.confirm(message)
   }
 
@@ -345,14 +355,14 @@ function SelectPanel() {
           <FilePlus2 size={16} />
           <span>
             <strong>新建空白</strong>
-            <small>从一块空地开始</small>
+            <small>空白项目</small>
           </span>
         </button>
         <button type="button" className="project-action" data-automation-id="project-load-sample" onClick={loadSample}>
           <Sparkles size={16} />
           <span>
             <strong>示例场景</strong>
-            <small>湖畔住宅 · 完整家具</small>
+            <small>湖畔住宅</small>
           </span>
         </button>
       </div>
@@ -370,6 +380,8 @@ function SelectPanel() {
             <LevelRow key={level.id} levelId={level.id} />
           ))}
         </div>
+        {level && <NumberField key={level.id} label="当前层标高" value={level.elevation} suffix="m" min={-20} max={300} step={0.01}
+          onChange={(elevation) => updateLevel(level.id, { elevation })} />}
         <Toggle
           checked={settings.isolateLevel}
           onChange={(value) => patchSettings({ isolateLevel: value })}
@@ -390,7 +402,6 @@ function SelectPanel() {
         <Segmented
           value={mode}
           onChange={(value) => {
-            setMode(value)
             getEditorScene()?.setTransformMode(value)
           }}
           options={[
@@ -402,27 +413,13 @@ function SelectPanel() {
       </Section>
 
       <Section title="吸附与辅助">
-        <Toggle checked={settings.gridSnap} onChange={(value) => patchSettings({ gridSnap: value })} label="网格吸附" hint="家具 0.25 m / 墙体 0.1 m" />
+        <Toggle checked={settings.gridSnap} onChange={(value) => patchSettings({ gridSnap: value })} label="网格吸附" hint={`步长 ${settings.gridStepMm} mm · Shift 临时关闭`} />
         <Toggle checked={settings.angleSnap} onChange={(value) => patchSettings({ angleSnap: value })} label="角度吸附" hint="墙体以 15° 为步进吸附" />
         <Toggle checked={settings.showGrid} onChange={(value) => patchSettings({ showGrid: value })} label="显示网格" />
         <Toggle checked={settings.shadows} onChange={(value) => patchSettings({ shadows: value })} label="实时阴影" hint="关闭可提升大场景帧率" />
         <Toggle checked={settings.showRoofs} onChange={(value) => patchSettings({ showRoofs: value })} label="显示屋顶" hint="隐藏屋顶后可查看并布置室内" />
       </Section>
 
-      <Section title="画面风格">
-        <Segmented
-          compact
-          value={settings.visualStyle}
-          onChange={(visualStyle) => patchSettings({ visualStyle })}
-          options={[
-            { value: 'mono', label: '单色' },
-            { value: 'daylight', label: '日光' },
-            { value: 'sunset', label: '黄昏' },
-            { value: 'blueprint', label: '蓝图' },
-          ]}
-        />
-        <p className="micro-hint">只调整天空、雾、光照与地面色调，不改建筑材质；可随时切换。</p>
-      </Section>
       <Section title="性能">
         <div className="quality-block">
           <div className="quality-head">
@@ -448,7 +445,7 @@ function SelectPanel() {
               { value: 'low', label: '低' },
             ]}
           />
-          <p className="micro-hint">自动模式会根据帧率调整渲染分辨率与阴影贴图尺寸；低画质优先保证交互流畅。</p>
+          <p className="micro-hint">自动模式在移动时调整画质，停稳后细化线稿。低画质优先保证操作流畅。</p>
         </div>
       </Section>
 
@@ -636,6 +633,7 @@ function CityGenPanel() {
 }
 
 function BuildingPanel() {
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const placeSkyline = useEditor((state) => state.placeSkyline)
   const armBuilding = useEditor((state) => state.armBuilding)
   const setBuildingDraft = useEditor((state) => state.setBuildingDraft)
@@ -687,13 +685,13 @@ function BuildingPanel() {
               className={`style-choice building-choice ${draft?.templateId === template.id && placing ? 'is-active' : ''}`}
               data-automation-id={`building-template-${template.id}`}
               disabled={Boolean(session)}
-              onClick={() => armBuilding(template.id)}
+              {...placementCard(() => armBuilding(template.id))}
             >
               <span className="choice-swatch building" />
               <span className="choice-copy">
                 <strong>{template.name}</strong>
                 <small>
-                  {template.floors} 层 · {template.width} × {template.depth} m
+                  {template.floors} 层 · {formatSize(template.width, template.depth, unit)}
                 </small>
                 <small className="building-subtitle">{template.subtitle}</small>
               </span>
@@ -705,8 +703,8 @@ function BuildingPanel() {
           {session
             ? '正在编辑「' + session.name + '」内部，请先退出建筑再放置新建筑。'
             : placing
-              ? '把鼠标移到地面即可看到预览；红色表示此处不能放置。'
-              : '点击任意模板进入放置模式。'}
+              ? '把鼠标移到地面即可看到预览；红色提示表示此处不能放置。'
+              : '拖入视口放置一栋，或点击模板连续放置。'}
         </p>
       </Section>
 
@@ -726,7 +724,7 @@ function BuildingPanel() {
             max={24}
             step={1}
             onChange={(floors) => setBuildingDraft({ floors })}
-            display={`${draft.floors} 层 · ${(draft.floors * 3.2).toFixed(1)} m`}
+            display={`${draft.floors} 层 · ${formatLength(draft.floors * getBuildingTemplate(draft.templateId).floorHeight, unit)}`}
           />
           <div className="field-label spaced">立面颜色</div>
           <div className="swatch-grid">
@@ -943,14 +941,21 @@ function PlanPanel() {
       />
       <ToolLaunch
         active={tool === 'plan'}
-        label="拖拽房间"
-        hint="在平面视图拖出矩形，松开自动成房"
+        label={defaults.plan.fixedSize ? '定尺寸房间' : '拖拽房间'}
+        hint={defaults.plan.fixedSize ? '点击左上角，向右下方生成房间' : '在平面视图拖出矩形，松开自动成房'}
         icon={Grid2X2}
         onClick={() => {
           setTool('plan')
           if (!settings.planMode) patchSettings({ planMode: true })
         }}
       />
+      <Section title="轴线尺寸">
+        <Toggle label="固定宽度与进深" checked={defaults.plan.fixedSize} onChange={(fixedSize) => setPlanOptions({ fixedSize })} />
+        {defaults.plan.fixedSize && <div className="field-grid two">
+          <NumberField label="房间宽度" value={defaults.plan.width} min={2} max={200} step={0.001} suffix="m" onChange={(width) => setPlanOptions({ width })} />
+          <NumberField label="房间进深" value={defaults.plan.depth} min={2} max={200} step={0.001} suffix="m" onChange={(depth) => setPlanOptions({ depth })} />
+        </div>}
+      </Section>
       <Section title="平面视图">
         <Toggle
           checked={settings.planMode}
@@ -1042,7 +1047,7 @@ function PlanPanel() {
         />
       </Section>
       <div className="panel-footnote">
-        <span className="legend-dot valid" /> 拖拽生成
+        <span className="legend-dot valid" /> {defaults.plan.fixedSize ? '单击生成' : '拖拽生成'}
         <span className="footnote-sep">·</span> Esc 退出平面模式
       </div>
     </div>
@@ -1060,13 +1065,13 @@ function WallPanel() {
       <PanelHeading
         eyebrow="BUILD TOOL"
         title="墙体"
-        subtitle="按控制点绘制连续墙体，终点靠近已有端点时自动接合。"
+        subtitle="墙长沿中心线测量。尺寸框可直接输入 3600mm、360cm 或 3.6m。"
         icon={BrickWall}
       />
       <ToolLaunch
         active={tool === 'wall'}
         label="墙体绘制"
-        hint="点击地面确定起点，连续点击绘制"
+        hint="点起点，指向方向，输入墙长后回车"
         icon={BrickWall}
         onClick={() => setTool('wall')}
       />
@@ -1100,8 +1105,8 @@ function WallPanel() {
       <Section title="绘制提示">
         <TipList
           items={[
-            '端点吸附半径 0.8 m，靠近已绘制墙体端点会自动接合。',
-            '靠近已有墙的中段会吸附到墙面，方便画隔墙把大房间分成两间。',
+            '指定起点后可输入长度或长度<方向角，按 Enter 落点。毫米模式输入 3600<32.5 可画 3.6 m 斜墙。',
+            '放大视图可缩小吸附范围。按住 Shift 可跳过端点、中点、角度和网格吸附。',
             '靠近起点再次点击即可闭合墙体，生成可识别的房间。',
             '墙体会自动补角、添加踢脚线与顶部压线。',
             '在「门窗」工具中点击墙面即可开洞。',
@@ -1117,6 +1122,7 @@ function WallPanel() {
 }
 
 function OpeningsPanel() {
+  const unit = useEditor((state) => state.settings.lengthUnit)
   const tool = useEditor((state) => state.tool)
   const defaults = useEditor((state) => state.toolOptions.openings)
   const setTool = useEditor((state) => state.setTool)
@@ -1148,16 +1154,16 @@ function OpeningsPanel() {
               key={style.id}
               type="button"
               className={`style-choice ${defaults.doorStyle === style.id ? 'is-active' : ''}`}
-              onClick={() => {
+              {...placementCard(() => {
                 setDoorStyle(style.id)
                 setTool('door')
-              }}
+              })}
             >
               <span className={`choice-swatch door ${style.glass ? 'is-glass' : ''}`} />
               <span className="choice-copy">
                 <strong>{style.name}</strong>
                 <small>
-                  {style.width.toFixed(2)} × {style.height.toFixed(2)} m
+                  {formatSize(style.width, style.height, unit)}
                 </small>
               </span>
               {defaults.doorStyle === style.id && <Check size={14} />}
@@ -1204,16 +1210,16 @@ function OpeningsPanel() {
               key={style.id}
               type="button"
               className={`style-choice ${defaults.windowStyle === style.id ? 'is-active' : ''}`}
-              onClick={() => {
+              {...placementCard(() => {
                 setWindowStyle(style.id)
                 setTool('window')
-              }}
+              })}
             >
               <span className="choice-swatch window" />
               <span className="choice-copy">
                 <strong>{style.name}</strong>
                 <small>
-                  {style.width.toFixed(2)} × {style.height.toFixed(2)} m · 窗台 {style.sill.toFixed(2)} m
+                  {formatSize(style.width, style.height, unit)} · 窗台 {formatLength(style.sill, unit)}
                 </small>
               </span>
               {defaults.windowStyle === style.id && <Check size={14} />}
@@ -1224,7 +1230,7 @@ function OpeningsPanel() {
       <Section title="放置规则">
         <TipList
           items={[
-            '红色预览表示洞口与已有门窗重叠、超出墙长或超出墙高。',
+            '红色提示表示洞口与已有门窗重叠、超出墙长或超出墙高。',
             '门窗的尺寸可在右侧属性面板中继续微调。',
             '删除墙体时，墙体上的门窗会自动一起删除。',
           ]}
@@ -1341,10 +1347,10 @@ function RoofPanel() {
               key={style.id}
               type="button"
               className={`roof-style ${options.style === style.id ? 'is-active' : ''}`}
-              onClick={() => {
+              {...placementCard(() => {
                 setRoofStyle(style.id)
                 setTool('roof')
-              }}
+              })}
             >
               <RoofGlyph style={style.id} />
               <strong>{style.name}</strong>
@@ -1377,7 +1383,7 @@ function RoofPanel() {
             max={70}
             step={1}
             suffix="°"
-            precision={0}
+            precision={2}
             onChange={(pitch) => setRoofDefaults({ pitch })}
           />
           <NumberField
@@ -1621,7 +1627,7 @@ function ErasePanel() {
       <div className="info-card">
         <Paintbrush size={18} />
         <div>
-          <strong>不可逆操作</strong>
+          <strong>删除与撤销</strong>
           <p>每次删除都可以用 Ctrl+Z 撤销。门窗作为墙体的一部分，会随墙体一起删除。</p>
         </div>
       </div>
@@ -1655,6 +1661,14 @@ export function LeftPanel({ activePanel }: { activePanel: PanelId }) {
       {activePanel === 'roof' && <RoofPanel />}
       {activePanel === 'roads' && <RoadsPanel />}
       {activePanel === 'water' && <WaterPanel />}
+      {activePanel === 'measure' && (
+        <div className="panel-scroll">
+          <PanelHeading title="两点测量" eyebrow="MEASURE" icon={Ruler} subtitle="在当前视图依次点取两点，读取直线距离和各轴分量。" />
+          <Section title="测量提示">
+            <TipList items={['三维视图捕捉可见面、顶点和棱边中点。', '平面视图捕捉墙端、墙中点与轴线。', '按住 Shift 可暂时跳过吸附。', '再次单击开始新测量，右键清除。测量线不会写入项目。']} />
+          </Section>
+        </div>
+      )}
       {activePanel === 'erase' && <ErasePanel />}
     </aside>
   )

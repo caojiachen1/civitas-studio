@@ -26,21 +26,10 @@ export function projectPointOnSegment(p: Vec2, a: Vec2, b: Vec2) {
   return { t, point: [a[0] + vx * t, a[1] + vz * t] as Vec2, distance: dist2(p, [a[0] + vx * t, a[1] + vz * t]) }
 }
 
-export function snapAngle(from: Vec2, to: Vec2, stepDeg: number, toleranceDeg: number): Vec2 {
-  const dx = to[0] - from[0]
-  const dz = to[1] - from[1]
-  const len = Math.hypot(dx, dz)
-  if (len < 1e-5) return to
-  const angle = Math.atan2(dz, dx)
-  const step = (stepDeg * Math.PI) / 180
-  const snapped = Math.round(angle / step) * step
-  const diff = Math.abs(angle - snapped)
-  if (diff > (toleranceDeg * Math.PI) / 180) return to
-  return [from[0] + Math.cos(snapped) * len, from[1] + Math.sin(snapped) * len]
-}
-
 export function snapValue(v: number, step: number) {
-  return Math.round(v / step) * step
+  // Use integer millimetres for the grid and mirror ties across the origin.
+  const mm = Math.round(step * 1000)
+  return mm > 0 ? Math.sign(v) * Math.round(Math.abs(v) * 1000 / mm + 1e-10) * mm / 1000 : v
 }
 
 export interface OBB {
@@ -142,9 +131,10 @@ export function getPathBundle(entity: PathEntity): PathBundle {
 export function distanceToPathCenter(x: number, z: number, entity: PathEntity): number {
   const bundle = getPathBundle(entity)
   let best = Number.POSITIVE_INFINITY
-  for (const sample of bundle.samples) {
-    const d = Math.hypot(sample.pos.x - x, sample.pos.z - z)
-    if (d < best) best = d
+  for (let i = 1; i < bundle.samples.length; i++) {
+    const a = bundle.samples[i - 1].pos
+    const b = bundle.samples[i].pos
+    best = Math.min(best, pointSegmentDistance([x, z], [a.x, a.z], [b.x, b.z]))
   }
   return best
 }
@@ -185,18 +175,24 @@ function segmentsIntersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) {
   const d2 = cross(c, d, b)
   const d3 = cross(a, b, c)
   const d4 = cross(a, b, d)
-  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  const touches = (p: Vec2, q: Vec2, r: Vec2) => pointSegmentDistance(r, p, q) < 1e-8
+  return (d1 * d2 < 0 && d3 * d4 < 0) ||
+    (Math.abs(d1) < 1e-8 && touches(c, d, a)) || (Math.abs(d2) < 1e-8 && touches(c, d, b)) ||
+    (Math.abs(d3) < 1e-8 && touches(a, b, c)) || (Math.abs(d4) < 1e-8 && touches(a, b, d))
 }
 
 export function pathCenterlinesCross(a: PathEntity, b: PathEntity): boolean {
   const sa = getPathBundle(a).samples
   const sb = getPathBundle(b).samples
-  const stepA = Math.max(1, Math.floor(sa.length / 40))
-  const stepB = Math.max(1, Math.floor(sb.length / 40))
-  for (let i = 0; i < sa.length - 1; i += stepA) {
+  for (let i = 0; i < sa.length - 1; i++) {
     const p1: Vec2 = [sa[i].pos.x, sa[i].pos.z]
     const p2: Vec2 = [sa[i + 1].pos.x, sa[i + 1].pos.z]
-    for (let j = 0; j < sb.length - 1; j += stepB) {
+    const x0 = Math.min(p1[0], p2[0]) - 1e-8, x1 = Math.max(p1[0], p2[0]) + 1e-8
+    const z0 = Math.min(p1[1], p2[1]) - 1e-8, z1 = Math.max(p1[1], p2[1]) + 1e-8
+    for (let j = 0; j < sb.length - 1; j++) {
+      const q = sb[j].pos, r = sb[j + 1].pos
+      if ((q.x < x0 && r.x < x0) || (q.x > x1 && r.x > x1) ||
+          (q.z < z0 && r.z < z0) || (q.z > z1 && r.z > z1)) continue
       const q1: Vec2 = [sb[j].pos.x, sb[j].pos.z]
       const q2: Vec2 = [sb[j + 1].pos.x, sb[j + 1].pos.z]
       if (segmentsIntersect(p1, p2, q1, q2)) return true

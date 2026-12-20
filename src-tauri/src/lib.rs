@@ -1,14 +1,44 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::time::Duration;
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
+mod cycles;
 mod mcp;
+
+// Keep the original file intact if writing or flushing the replacement fails.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let mut temporary = path.to_owned();
+    let mut file = loop {
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        temporary.set_file_name(format!(".civitas-{}-{serial}.tmp", std::process::id()));
+        if temporary == path {
+            continue;
+        }
+        match fs::File::create_new(&temporary) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            other => break other?,
+        }
+    };
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
 
 #[tauri::command]
 fn save_file(path: String, base64_data: String) -> Result<(), String> {
     let bytes = STANDARD.decode(base64_data).map_err(|e| e.to_string())?;
-    fs::write(path, bytes).map_err(|e| e.to_string())
+    write_atomic(Path::new(&path), &bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -82,7 +112,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(mcp::McpManager::default()))
+        .manage(cycles::RenderState::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                use tauri::Manager;
+                window.state::<cycles::RenderState>().cancel();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            cycles::cycles_available,
+            cycles::cycles_render,
+            cycles::cycles_cancel,
             save_file,
             read_file_base64,
             ai_chat,
@@ -103,4 +143,26 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_save_replaces_complete_content_and_cleans_up_on_error() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("civitas-save-test-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let path = folder.join("项目.civitas");
+        write_atomic(&path, b"previous version")?;
+        write_atomic(&path, b"next")?;
+        assert_eq!(fs::read(&path)?, b"next");
+        let dir = folder.join("directory");
+        fs::create_dir(&dir)?;
+        assert!(write_atomic(&dir, b"content").is_err());
+        assert_eq!(fs::read_dir(&folder)?.count(), 2);
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)?;
+        fs::remove_dir(folder)
+    }
 }

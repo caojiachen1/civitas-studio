@@ -23,7 +23,7 @@ const ribs = Array.from({ length: seam }, (_, i) => {
 })
 
 const seams = Array.from({ length: seam }, (_, i) => {
-  const angle = (i / seam) * Math.PI * 2 + Math.PI / 8
+  const angle = (i / seam) * Math.PI * 2
   return prism(
     [
       [0, 2.489],
@@ -60,7 +60,7 @@ export default defineModel({
   name: '庭院遮阳伞',
   category: 'outdoor',
   tags: ['umbrella', 'parasol', 'shade', '遮阳伞', '庭院伞', '阳伞'],
-  footprint: [0.5, 0.5],
+  footprint: [1.94, 1.94],
   height: 2.55,
   placement: 'outdoor',
   noCollide: true,
@@ -79,7 +79,7 @@ export default defineModel({
     box(0.02, 0.11, 0.02, 0.09, 0.9, 0.02, C.steel, { mat: 'metal' }),
     cyl(0.018, 0.018, 0.06, 0.09, 0.845, 0.02, C.walnut, { mat: 'wood' }, 10),
     // canvas canopy (octagonal)
-    cyl(0, 0.95, 0.42, 0, 2.27, 0, canopy, { mat: 'fabric', side: 'double' }, 8),
+    cyl(0, 0.95, 0.42, 0, 2.27, 0, canopy, { mat: 'fabric', side: 'double', polygonal: true }, 8),
     ...ribs,
     ...seams,
     ...hem,

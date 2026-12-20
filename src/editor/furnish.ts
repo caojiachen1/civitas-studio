@@ -125,7 +125,7 @@ export function furnishLevelEntities(
     .filter((entity) => !getModel(entity.modelId)?.noCollide)
     .map((entity) => {
       const fp = footprints.get(entity.modelId) ?? [1, 1]
-      return objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale)
+      return objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity)
     })
   const created: ObjectEntity[] = []
   let skipped = 0

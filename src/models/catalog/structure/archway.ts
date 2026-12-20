@@ -12,7 +12,6 @@ const PIER_X = 1.07
 const SPRING_Y = 1.79
 const ARCH_R = 0.81
 const RING_T = 0.2
-const RING_MID = ARCH_R + RING_T / 2
 const NOTCH_R = 0.99
 const PANEL_TOP = 2.92
 const HALF_W = 1.35
@@ -22,7 +21,7 @@ const parts: Part[] = []
 // Tympanum / spandrel wall: a single C-shaped extrusion whose notch is the
 // arch extrados, so the opening reads as real masonry instead of stacked boxes.
 const spandrel: Vec2[] = [[-HALF_W, SPRING_Y]]
-const SEGMENTS = 24
+const SEGMENTS = 78
 for (let i = 0; i <= SEGMENTS; i++) {
   const a = Math.PI - (Math.PI * i) / SEGMENTS
   spandrel.push([Math.cos(a) * NOTCH_R, SPRING_Y + Math.sin(a) * NOTCH_R])
@@ -52,27 +51,20 @@ for (const side of [-1, 1]) {
   }
 }
 
-// Semicircular arch ring built from rotated voussoirs.
+// Radial beds with 5 mm mortar joints. The central voussoir is the keystone.
 const VOUSSOIRS = 13
 for (let i = 0; i < VOUSSOIRS; i++) {
-  const a = (Math.PI * (i + 0.5)) / VOUSSOIRS
-  parts.push(
-    box(
-      RING_T,
-      0.235,
-      0.54,
-      Math.cos(a) * RING_MID,
-      SPRING_Y + Math.sin(a) * RING_MID,
-      0,
-      i % 2 === 0 ? STONE_LIGHT : VOUSSOIR_ALT,
-      { mat: 'stone', rot: [0, 0, a] },
-    ),
-  )
+  const key = i === 6
+  const span = Math.PI/VOUSSOIRS
+  const arc = (r: number) => Array.from({length:7},(_,j): Vec2=>{
+    const a = i*span + 0.0028 + (span-0.0056)*j/6
+    return [Math.cos(a)*r,SPRING_Y+Math.sin(a)*r]
+  })
+  const outer = arc(ARCH_R + RING_T + (key ? 0.092 : 0))
+  const inner = arc(ARCH_R - (key ? 0.032 : 0))
+  parts.push(prism([...outer,...inner.reverse()],key ? 0.56 : 0.54,0,0,0,
+    i%2 === 0 ? STONE_LIGHT : VOUSSOIR_ALT,{mat:'stone'}))
 }
-
-// Keystone with a slightly wider head, dropping into the frieze.
-parts.push(box(0.17, 0.36, 0.54, 0, 2.74, 0, STONE_LIGHT, { mat: 'stone' }))
-parts.push(box(0.21, 0.07, 0.56, 0, 2.895, 0, STONE_LIGHT, { mat: 'stone' }))
 // Mortar shadows either side of the keystone.
 for (const z of [-0.271, 0.271]) {
   for (const x of [-0.1, 0.1]) {

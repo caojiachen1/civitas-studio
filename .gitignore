@@ -30,7 +30,7 @@ src-tauri/target
 release/old-*/
 
 # Local build progress notes
-/PROGRESS.md
+/PROGRESS*.md
 
 # Local generated example projects
 /civitas-grand-galleria.civitas

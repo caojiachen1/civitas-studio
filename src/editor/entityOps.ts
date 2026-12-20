@@ -1,3 +1,4 @@
+import { checkSlabHoles } from './builders/slabs'
 import { useEditor, uid } from './store'
 import {
   DOOR_STYLES,
@@ -140,7 +141,7 @@ export function createSlabEntity(input: SlabInput): SlabEntity {
       : state.doc.activeLevelId
   const style = input.style ?? 'wood'
   if (!SLAB_STYLES.some((item) => item.id === style)) throw new Error(`未知楼板材质：${style}`)
-  return {
+  const slab: SlabEntity = {
     id: uid('slab'),
     kind: 'slab',
     levelId,
@@ -153,4 +154,7 @@ export function createSlabEntity(input: SlabInput): SlabEntity {
     style: style as SlabStyle,
     holes: input.holes?.length ? input.holes : undefined,
   }
+  const error = checkSlabHoles(slab)
+  if (error) throw new Error(error)
+  return slab
 }

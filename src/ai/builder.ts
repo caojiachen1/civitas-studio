@@ -233,7 +233,7 @@ export class SceneBuilder {
         if (
           obbOverlap(
             area,
-            objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale),
+            objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity),
             clearance,
           )
         ) {

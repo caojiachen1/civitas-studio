@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { Vec3 } from './types'
+import type { DimensionTarget } from './precision'
+import type { Projection, Vec3 } from './types'
 
 export interface Toast {
   id: number
@@ -16,6 +17,12 @@ export interface PerfStats {
 }
 
 interface RuntimeState {
+  projection: Projection
+  interiorId?: string
+  planDimensions: DimensionTarget[]
+  fixedWallEnd: 'a' | 'b'
+  transformAxis?: string
+  transformMode: 'translate' | 'rotate'
   hint: string
   snapLabel: string
   invalidReason: string
@@ -34,6 +41,10 @@ interface RuntimeState {
 let toastId = 1
 
 export const useRuntime = create<RuntimeState>()((set) => ({
+  projection: 'perspective',
+  planDimensions: [],
+  fixedWallEnd: 'a',
+  transformMode: 'translate',
   hint: '选择工具开始建造，或从左侧组件库挑选家具',
   snapLabel: '',
   invalidReason: '',

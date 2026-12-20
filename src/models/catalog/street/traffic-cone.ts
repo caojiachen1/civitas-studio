@@ -1,4 +1,4 @@
-import { cyl, defineModel, rbox, torus } from '../../kit'
+import { cyl, defineModel, lathe, rbox, torus } from '../../kit'
 
 // Rounded boxes are non-indexed; double-siding them keeps them in their own
 // material bucket so the kit never merges indexed and non-indexed geometry.
@@ -9,6 +9,11 @@ const safetyOrange = '#c2673f'
 const reflective = '#e8e3d7'
 const tapeEdge = '#c6c8c1'
 const rubber = '#2c3033'
+
+// All bands share their boundary vertices and slope, without overlapping caps.
+const radius = (height: number) => 0.125 - (height - 0.06) * 0.17
+const band = (a: number, b: number, color: string) =>
+  lathe([[radius(a), a], [radius(b), b]], 0, 0, 0, color, { mat: 'gloss' })
 
 // eight fixed ribs around the base, no runtime randomness
 const RIB_ANGLES = [0, Math.PI / 4, Math.PI / 2, (Math.PI * 3) / 4, Math.PI, (Math.PI * 5) / 4, (Math.PI * 3) / 2, (Math.PI * 7) / 4]
@@ -43,19 +48,17 @@ export default defineModel({
     ),
     cyl(0.018, 0.018, 0.006, 0.085, 0.063, 0.115, '#1f2223', { mat: 'matte' }, 12),
 
-    // tapered body with two reflective sleeves and silver tape edges
-    cyl(0, 0.125, 0.615, 0, 0.3625, 0, safetyOrange, { mat: 'gloss' }, 28),
-    cyl(0.0685, 0.0815, 0.065, 0, 0.3025, 0, reflective, { mat: 'gloss' }, 28),
-    cyl(0.0815, 0.0845, 0.015, 0, 0.2625, 0, tapeEdge, { mat: 'gloss' }, 28),
-    cyl(0.039, 0.0492, 0.05, 0, 0.455, 0, reflective, { mat: 'gloss' }, 28),
-    cyl(0.0492, 0.0522, 0.015, 0, 0.4225, 0, tapeEdge, { mat: 'gloss' }, 28),
-
-    // subtle moulding rings on the plain orange sections
-    torus(0.0935, 0.0025, 0, 0.21, 0, safetyOrange, { mat: 'gloss', rot: [Math.PI / 2, 0, 0] }, 28),
-    torus(0.0213, 0.002, 0, 0.565, 0, safetyOrange, { mat: 'gloss', rot: [Math.PI / 2, 0, 0] }, 20),
-
-    // reinforced tip
-    cyl(0.016, 0.024, 0.03, 0, 0.685, 0, safetyOrange, { mat: 'gloss' }, 16),
+    band(0.06, 0.25, safetyOrange),
+    band(0.25, 0.256, tapeEdge),
+    band(0.256, 0.339, reflective),
+    band(0.339, 0.422, safetyOrange),
+    band(0.422, 0.428, tapeEdge),
+    band(0.428, 0.497, reflective),
+    band(0.497, 0.656, safetyOrange),
+    ...[0.21, 0.565].map(y => torus(radius(y), 0.002, 0, y, 0, safetyOrange,
+      { mat: 'gloss', rot: [Math.PI / 2, 0, 0] }, 48)),
+    lathe([[radius(0.656),0.656],[0.025,0.66],[0.022,0.695],[0.02,0.7],
+      [0.014,0.7],[0.012,0.696],[0.012,0.64],[0,0.64]], 0, 0, 0, safetyOrange, { mat: 'gloss' }),
 
     // moulded hand slots in the sides of the base pad
     rounded(0.008, 0.014, 0.06, 0.003, 0.186, 0.022, 0, '#1f2223', { mat: 'matte' }),

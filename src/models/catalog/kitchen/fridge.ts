@@ -6,7 +6,7 @@ export default defineModel({
   category: 'kitchen',
   tags: ['kitchen', 'fridge', 'refrigerator', 'appliance', '冰箱', '冷藏'],
   footprint: [0.85, 0.75],
-  height: 1.9,
+  height: 2.2,
   placement: 'indoor',
   wallAlign: true,
   parts: [
@@ -19,16 +19,18 @@ export default defineModel({
     box(0.02, 1.8, 0.68, -0.415, 0.945, -0.03, C.graphite, { mat: 'metal' }),
     box(0.02, 1.8, 0.68, 0.415, 0.945, -0.03, C.graphite, { mat: 'metal' }),
 
+    box(0.846, 0.3, 0.68, 0, 2.05, -0.03, C.ink),
+    box(0.846, 0.294, 0.035, 0, 2.05, 0.322, '#393a3d', { mat: 'gloss' }),
     // french doors
-    rbox(0.412, 1.06, 0.035, 0.012, -0.209, 1.32, 0.322, C.concrete, { mat: 'metal' }),
-    rbox(0.412, 1.06, 0.035, 0.012, 0.209, 1.32, 0.322, C.concrete, { mat: 'metal' }),
+    rbox(0.412, 1.06, 0.035, 0.012, -0.209, 1.32, 0.322, '#393a3d', { mat: 'gloss' }),
+    rbox(0.412, 1.06, 0.035, 0.012, 0.209, 1.32, 0.322, '#393a3d', { mat: 'gloss' }),
     box(0.012, 1.05, 0.03, 0, 1.32, 0.318, C.ink),
     box(0.008, 0.99, 0.026, -0.416, 1.32, 0.318, C.graphite, { mat: 'metal' }),
     box(0.008, 0.99, 0.026, 0.416, 1.32, 0.318, C.graphite, { mat: 'metal' }),
 
     // freezer drawers
-    rbox(0.828, 0.3, 0.035, 0.012, 0, 0.6, 0.322, C.concrete, { mat: 'metal' }),
-    rbox(0.828, 0.32, 0.035, 0.012, 0, 0.265, 0.322, C.concrete, { mat: 'metal' }),
+    rbox(0.828, 0.3, 0.035, 0.012, 0, 0.6, 0.322, '#393a3d', { mat: 'gloss' }),
+    rbox(0.828, 0.32, 0.035, 0.012, 0, 0.265, 0.322, '#393a3d', { mat: 'gloss' }),
     box(0.8, 0.01, 0.026, 0, 0.437, 0.32, C.ink),
     // vent grille
     box(0.62, 0.05, 0.02, 0, 0.075, 0.328, C.ink, { mat: 'matte' }),

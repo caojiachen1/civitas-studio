@@ -1,4 +1,5 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { drain } from '../../plumbing'
+import { C, box, cyl, defineModel, lathe, rbox, sphere, torus } from '../../kit'
 
 export default defineModel({
   id: 'vanity-mirror',
@@ -29,14 +30,12 @@ export default defineModel({
     // stone counter and upstand
     rbox(1.2, 0.045, 0.55, 0.012, 0, 0.8125, 0, C.stone, { mat: 'stone' }),
     rbox(1.2, 0.09, 0.022, 0.008, 0, 0.875, -0.263, C.stone, { mat: 'stone' }),
-    // inset basin
-    rbox(0.54, 0.022, 0.04, 0.012, 0, 0.842, 0.2, C.white, { mat: 'gloss' }),
-    rbox(0.54, 0.022, 0.04, 0.012, 0, 0.842, -0.12, C.white, { mat: 'gloss' }),
-    rbox(0.04, 0.022, 0.28, 0.012, -0.25, 0.842, 0.04, C.white, { mat: 'gloss' }),
-    rbox(0.04, 0.022, 0.28, 0.012, 0.25, 0.842, 0.04, C.white, { mat: 'gloss' }),
-    rbox(0.46, 0.012, 0.28, 0.1, 0, 0.838, 0.04, '#d7d1c5', { mat: 'ceramic' }),
-    cyl(0.028, 0.028, 0.008, 0, 0.844, 0.07, C.steel, { mat: 'metal' }, 20),
-    cyl(0.01, 0.01, 0.004, 0, 0.848, 0.07, C.blackMetal, { mat: 'metal' }, 10),
+    // Elliptic counter basin, one piece from outer foot to the waste.
+    lathe([[0,0.835],[0.14,0.835],[0.175,0.841],[0.217,0.86],[0.258,0.899],
+      [0.267,0.928],[0.267,0.942],[0.263,0.946],[0.249,0.946],[0.243,0.94],
+      [0.236,0.918],[0.221,0.899],[0.19,0.881],[0.119,0.862],[0.038,0.857],[0,0.857]],
+      0,0,0.04,C.white,{mat:'gloss'},0.68),
+    ...drain(0,0.857,0.04,0.026),
     // brass faucet
     cyl(0.036, 0.039, 0.012, 0, 0.84, -0.19, C.brass, { mat: 'metal' }, 20),
     cyl(0.017, 0.022, 0.16, 0, 0.925, -0.19, C.brass, { mat: 'metal' }, 20),
@@ -51,7 +50,7 @@ export default defineModel({
     rbox(0.05, 0.011, 0.014, 0.005, 0.098, 0.872, -0.19, C.brass, { mat: 'metal' }),
     // framed mirror
     rbox(0.82, 0.94, 0.035, 0.014, 0, 1.43, -0.257, C.oak, { mat: 'wood' }),
-    box(0.76, 0.88, 0.008, 0, 1.43, -0.237, C.glass, { mat: 'glass', opacity: 0.55 }),
+    box(0.76, 0.88, 0.008, 0, 1.43, -0.237, '#eceff0', { mat: 'mirror' }),
     rbox(0.78, 0.012, 0.006, 0.004, 0, 1.868, -0.2345, C.brass, { mat: 'metal' }),
     rbox(0.78, 0.012, 0.006, 0.004, 0, 0.992, -0.2345, C.brass, { mat: 'metal' }),
     rbox(0.012, 0.88, 0.006, 0.004, -0.384, 1.43, -0.2345, C.brass, { mat: 'metal' }),
@@ -76,7 +75,7 @@ export default defineModel({
     // silicone bead sealing the upstand to the wall
     cyl(0.005, 0.005, 1.18, 0, 0.922, -0.272, '#d8d2c4', { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 8),
     // chrome overflow slot on the basin back wall
-    box(0.06, 0.007, 0.003, 0, 0.848, -0.0985, C.steel, { mat: 'metal' }),
+    box(0.06, 0.007, 0.005, 0, 0.921, -0.121, C.steel, { mat: 'metal' }),
     // aerator screen inside the spout tip
     cyl(0.0115, 0.0115, 0.004, 0, 0.9755, -0.073, '#6f7678', { mat: 'metal' }, 14),
     // wall switch plate beside the mirror

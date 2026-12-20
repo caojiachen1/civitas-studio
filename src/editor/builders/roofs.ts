@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GeometryCollector } from '../collector'
 import { getPlainMaterial, getSurfaceMaterial } from '../../models/kit'
-import type { RoofEntity, RoofFinish, RoofStyle } from '../types'
+import type { Level, RoofEntity, RoofFinish, RoofStyle } from '../types'
 
 const FINISHES: Record<RoofFinish, { name: string; color: string; metalness: number; roughness: number; line: string }> = {
   terracotta: { name: '陶土瓦', color: '#a75f46', metalness: 0, roughness: 0.8, line: '#7f4534' },
@@ -40,26 +40,22 @@ function addSurface(col: GeometryCollector, vertices: THREE.Vector3[], material:
   col.add(geo, material)
 }
 
-function addGableTriangles(
-  col: GeometryCollector,
-  w: number,
-  d: number,
-  rise: number,
-  material: THREE.Material,
-  xOffset: number,
-  thickness = 0.1,
-) {
+function addGableEnds(col: GeometryCollector, width: number, depth: number, rise: number, eave: number) {
+  // Solid wall ends terminate at the outside wall face. The verge extends
+  // past the wall, so the pitched underside is already above the plate here.
+  const profile = new THREE.Shape()
+  profile.moveTo(-depth / 2, 0)
+  if (eave > 0) profile.lineTo(-depth / 2, eave)
+  profile.lineTo(0, rise)
+  if (eave > 0) profile.lineTo(depth / 2, eave)
+  profile.lineTo(depth / 2, 0)
+  profile.closePath()
+  const thickness = Math.min(0.16, width / 3)
   for (const sign of [-1, 1]) {
-    const x = sign * (w / 2 - thickness / 2) + xOffset
-    addSurface(
-      col,
-      [
-        new THREE.Vector3(x, 0, -d / 2),
-        new THREE.Vector3(x, 0, d / 2),
-        new THREE.Vector3(x, rise, 0),
-      ],
-      material,
-    )
+    const end = new THREE.ExtrudeGeometry(profile, { depth: thickness, bevelEnabled: false })
+    end.rotateY(sign * Math.PI / 2)
+    end.translate(sign * (width / 2 - thickness), 0, 0)
+    col.add(end, warmWall)
   }
 }
 
@@ -74,38 +70,96 @@ function addGable(col: GeometryCollector, entity: RoofEntity, rise: number, angl
   const lines = lineMaterial(entity.finish)
   for (const sign of [1, -1]) {
     col.addBox(w, 0.16, slopeLen, 0, rise / 2 + 0.055, (sign * d) / 4, finish, 0, sign * angle)
-    const count = Math.max(4, Math.round((d / 2) / 0.55))
-    for (let i = 1; i < count; i++) {
-      const t = i / count
-      const z = (sign * d * t) / 2
-      const y = rise * (1 - t) + 0.14
-      col.addBox(w - 0.08, 0.022, 0.055, 0, y, z, lines, 0, sign * angle)
+    const seamY = rise / 2 + 0.055 + 0.089 * Math.cos(angle)
+    const seamZ = sign * (d / 4 + 0.089 * Math.sin(angle))
+    if (entity.finish === 'charcoal' || entity.finish === 'copper') {
+      const sheets = Math.min(512, Math.ceil(w / 0.56))
+      for (let i = 1; i < sheets; i++) {
+        col.addBox(0.019, 0.032, slopeLen - 0.05, w * (i / sheets - 0.5), seamY, seamZ, lines, 0, sign*angle)
+      }
+    } else {
+      const rows = Math.max(2, Math.min(256, Math.ceil(slopeLen / 0.36)))
+      for (let i = 1; i < rows; i++) {
+        const t = i / rows - 0.5
+        col.addBox(w - 0.08, 0.019, 0.021, 0, seamY - rise * t, seamZ + sign * d * t / 2, lines, 0, sign*angle)
+      }
+    }
+    for (const end of [-1,1]) {
+      col.addBox(0.045, 0.22, slopeLen + 0.04, end * w / 2, rise/2 + 0.035, sign*d/4, lines, 0, sign*angle)
     }
   }
-  addGableTriangles(col, w, d, rise - 0.02, warmWall, 0, 0.08)
+  const recess = Math.min(Math.max(0,entity.overhang), w/3, d/3)
+  const gableW = w - recess * 2, gableD = d - recess * 2
+  // Align the gable faces with the wall below, closing the triangular attic.
+  if (rise > 0) {
+    const eave = rise * 2 * recess / d
+    addGableEnds(col, gableW, gableD, rise, eave)
+    for (const sign of [-1, 1]) {
+      if (eave > 0 && gableW > 0.32) col.addBox(gableW - 0.32, eave, 0.16, 0, eave / 2, sign * (gableD / 2 - 0.08), warmWall)
+    }
+  }
+  col.addBox(w - 0.02, 0.045, d - 0.02, 0, -0.019, 0, fascia)
+  if (recess > 0.16) {
+    for (const sign of [-1,1]) {
+      col.addBox(w - 0.12, 0.01, 0.038, 0, -0.045, sign * (gableD/2 + recess * 0.57), gutterMat)
+      for (let i = 0; i < Math.min(160, Math.floor(w / 0.62)); i++) {
+        col.addBox(0.046, 0.085, recess - 0.045, -w/2 + 0.31 + 0.62*i, -0.082, sign*(d-recess)/2, fascia)
+      }
+    }
+  }
   addRidge(col, w + 0.12, rise + 0.1, entity.finish)
   for (const sign of [1, -1]) {
     col.addBox(w + 0.16, 0.12, 0.14, 0, -0.02, (sign * d) / 2, gutterMat)
+    col.addBox(w + 0.18, 0.018, 0.022, 0, 0.036, sign * (d / 2 + 0.074), lines)
     col.addBox(w + 0.12, 0.09, 0.06, 0, -0.1, (sign * d) / 2, fascia)
   }
 }
 
 function addHip(col: GeometryCollector, entity: RoofEntity, rise: number) {
   const { w, d } = entity
-  const ridgeHalf = Math.max(0.05, (w - d) / 2)
-  const ridgeA = new THREE.Vector3(-ridgeHalf, rise, 0)
-  const ridgeB = new THREE.Vector3(ridgeHalf, rise, 0)
+  const ridgeX = Math.max(0, (w - d) / 2)
+  const ridgeZ = Math.max(0, (d - w) / 2)
+  const ridgeA = new THREE.Vector3(-ridgeX, rise, -ridgeZ)
+  const ridgeB = new THREE.Vector3(ridgeX, rise, ridgeZ)
   const a = new THREE.Vector3(-w / 2, 0, -d / 2)
   const b = new THREE.Vector3(w / 2, 0, -d / 2)
   const c = new THREE.Vector3(w / 2, 0, d / 2)
   const dd = new THREE.Vector3(-w / 2, 0, d / 2)
   const mat = finishMaterial(entity.finish, true)
-  addSurface(col, [b, c, ridgeB], mat)
-  addSurface(col, [dd, a, ridgeA], mat)
-  addSurface(col, [c, dd, ridgeA, ridgeB], mat)
-  addSurface(col, [a, b, ridgeB, ridgeA], mat)
-  addSurface(col, [b, a, dd, c], finishMaterial(entity.finish, true))
-  addRidge(col, Math.max(0.2, w - d), rise + 0.07, entity.finish)
+  addSurface(col, ridgeZ ? [c, b, ridgeA, ridgeB] : [c, b, ridgeB], mat)
+  addSurface(col, ridgeZ ? [a, dd, ridgeB, ridgeA] : [a, dd, ridgeA], mat)
+  addSurface(col, ridgeX ? [dd, c, ridgeB, ridgeA] : [dd, c, ridgeB], mat)
+  addSurface(col, ridgeX ? [b, a, ridgeA, ridgeB] : [b, a, ridgeA], mat)
+  addSurface(col, [a, b, c, dd], mat)
+  const cap = lineMaterial(entity.finish)
+  if (w !== d) addRidge(col, Math.abs(w - d), rise + 0.05, entity.finish, w > d)
+  // Every corner joins its nearest ridge end, including pyramidal roofs.
+  for (const corner of [a,b,c,dd]) {
+    const nearest = corner.distanceToSquared(ridgeA) < corner.distanceToSquared(ridgeB) ? ridgeA : ridgeB
+    col.addBeam(corner, nearest, 0.162, 0.096, cap)
+  }
+  const run = Math.min(w,d) / 2
+  const metal = entity.finish === 'charcoal' || entity.finish === 'copper'
+  for (const [p,q] of [[a,b],[b,c],[c,dd],[dd,a]]) {
+    const length = p.distanceTo(q)
+    const along = q.clone().sub(p).normalize()
+    const inward = new THREE.Vector3(-along.z,0,along.x)
+    const at = (offset:number, inset:number) => p.clone().addScaledVector(along,offset)
+      .addScaledVector(inward,inset).setY(inset*rise/run+0.009)
+    if (metal) {
+      const count = Math.min(384, Math.ceil(length/0.56))
+      for (let i=1; i<count; i++) {
+        const x=length*i/count, end=Math.min(x,length-x,run)
+        col.addBeam(at(x,0.025),at(x,end),0.019,0.032,cap)
+      }
+    } else {
+      const rows = Math.min(256, Math.ceil(Math.hypot(run,rise)/0.36))
+      for (let i=1; i<rows; i++) {
+        const inset=run*i/rows
+        col.addBeam(at(inset,inset),at(length-inset,inset),0.025,0.019,cap)
+      }
+    }
+  }
   for (const [p1, p2] of [
     [a, b],
     [b, c],
@@ -150,15 +204,38 @@ function addShed(col: GeometryCollector, entity: RoofEntity, rise: number) {
     const t = i / count
     col.addBox(w - 0.08, 0.022, 0.055, 0, rise * t + 0.14, -d / 2 + d * t, lines, 0, -angle)
   }
-  addGableTriangles(col, w, d, rise, warmWall, 0, 0.08)
+  if (rise > 0) {
+    for (const sign of [-1, 1]) {
+      const x = sign * (w / 2 - 0.04)
+      addSurface(col, [new THREE.Vector3(x, 0, sign * d / 2), new THREE.Vector3(x, 0, -sign * d / 2),
+        new THREE.Vector3(x, rise, d / 2)], warmWall)
+    }
+    col.addBox(w - 0.08, rise, 0.08, 0, rise / 2, d / 2 - 0.04, warmWall)
+  }
   col.addBox(w + 0.14, 0.12, 0.14, 0, -0.02, -d / 2, gutterMat)
   col.addBox(w + 0.14, 0.12, 0.14, 0, rise - 0.02, d / 2, gutterMat)
 }
 
-export function roofRise(entity: Pick<RoofEntity, 'style' | 'pitch' | 'd'>): number {
+// In v1 the stored spans include the eaves. Changing the projection keeps
+// the supporting footprint fixed unless the user supplies a new overall span.
+export function roofEdit(roof: RoofEntity, patch: Partial<RoofEntity>, levels: Level[]) {
+  const delta = 2 * ((patch.overhang ?? roof.overhang) - roof.overhang)
+  const levelId = patch.levelId ?? roof.levelId
+  const elevation = (id: string) => levels.find((level) => level.id === id)?.elevation ?? 0
+  const shift = levelId === roof.levelId ? 0 : elevation(levelId) - elevation(roof.levelId)
+  return {
+    ...patch,
+    w: patch.w ?? Math.max(0.5, roof.w + delta),
+    d: patch.d ?? Math.max(0.5, roof.d + delta),
+    eaveY: patch.eaveY ?? roof.eaveY + shift,
+  }
+}
+
+export function roofRise(entity: Pick<RoofEntity, 'style' | 'pitch' | 'w' | 'd'>): number {
   if (entity.style === 'flat') return 0
   if (entity.style === 'shed') return Math.tan((entity.pitch * Math.PI) / 180) * entity.d
-  return Math.tan((entity.pitch * Math.PI) / 180) * (entity.d / 2)
+  const span = entity.style === 'hip' ? Math.min(entity.w, entity.d) : entity.d
+  return Math.tan((entity.pitch * Math.PI) / 180) * (span / 2)
 }
 
 export function buildRoof(entity: RoofEntity): THREE.Group {

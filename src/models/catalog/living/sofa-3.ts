@@ -1,70 +1,33 @@
-import { C, box, cyl, defineModel, rbox, sphere, torus } from '../../kit'
+import { C, cyl, defineModel, rbox } from '../../kit'
+import { cushion } from '../../textiles'
 
-const SAGE = '#8fa087'
-const SAGE_LIGHT = '#9cac93'
-const SAGE_DARK = '#7d8d75'
-const SEAM = '#6d7d67'
+const frame = '#827e72', linen = '#b5b0a4'
+const legs = [-1,1].flatMap(s => [-0.33,0.36].flatMap(z => [
+  cyl(0.026, 0.018, 0.12, s*1.02, 0.07, z, C.walnut, { mat:'wood' }, 20),
+  cyl(0.018, 0.018, 0.01, s*1.02, 0.005, z, C.brass, { mat:'metal' }, 20),
+]))
 
 export default defineModel({
   id: 'sofa-3',
   name: '三人沙发',
   category: 'living',
-  tags: ['sofa', 'couch', '沙发', '三人位', 'seating', 'sage'],
+  tags: ['sofa', 'couch', '沙发', '三人位', 'seating', 'linen'],
   footprint: [2.35, 0.95],
   height: 0.86,
   placement: 'indoor',
   wallAlign: true,
   parts: [
-    // tapered oak legs with brass ferrules
-    cyl(0.028, 0.017, 0.13, -1.03, 0.065, -0.30, C.oak, { mat: 'wood' }, 10),
-    cyl(0.028, 0.017, 0.13, 1.03, 0.065, -0.30, C.oak, { mat: 'wood' }, 10),
-    cyl(0.028, 0.017, 0.13, -1.03, 0.065, 0.35, C.oak, { mat: 'wood' }, 10),
-    cyl(0.028, 0.017, 0.13, 1.03, 0.065, 0.35, C.oak, { mat: 'wood' }, 10),
-    cyl(0.019, 0.019, 0.012, -1.03, 0.006, -0.30, C.brass, { mat: 'metal' }, 10),
-    cyl(0.019, 0.019, 0.012, 1.03, 0.006, -0.30, C.brass, { mat: 'metal' }, 10),
-    cyl(0.019, 0.019, 0.012, -1.03, 0.006, 0.35, C.brass, { mat: 'metal' }, 10),
-    cyl(0.019, 0.019, 0.012, 1.03, 0.006, 0.35, C.brass, { mat: 'metal' }, 10),
-
-    // upholstered frame and back deck
-    rbox(2.20, 0.24, 0.90, 0.05, 0, 0.25, -0.02, SAGE, { mat: 'fabric' }),
-    rbox(2.20, 0.46, 0.18, 0.045, 0, 0.58, -0.36, SAGE, { mat: 'fabric' }),
-    rbox(2.20, 0.045, 0.19, 0.02, 0, 0.80, -0.36, SAGE_DARK, { mat: 'fabric' }),
-    box(2.18, 0.012, 0.014, 0, 0.155, 0.431, '#7D8D75', { mat: 'fabric' }),
-
-    // three seat cushions with piped front edges
-    rbox(0.585, 0.16, 0.66, 0.055, -0.604, 0.45, 0.05, SAGE_LIGHT, { mat: 'fabric' }),
-    rbox(0.585, 0.16, 0.66, 0.055, 0, 0.45, 0.05, SAGE_LIGHT, { mat: 'fabric' }),
-    rbox(0.585, 0.16, 0.66, 0.055, 0.604, 0.45, 0.05, SAGE_LIGHT, { mat: 'fabric' }),
-    box(0.585, 0.012, 0.012, -0.604, 0.505, 0.377, SEAM, { mat: 'fabric' }),
-    box(0.585, 0.012, 0.012, 0, 0.505, 0.377, SEAM, { mat: 'fabric' }),
-    box(0.585, 0.012, 0.012, 0.604, 0.505, 0.377, SEAM, { mat: 'fabric' }),
-
-    // three angled back cushions
-    rbox(0.585, 0.40, 0.17, 0.07, -0.604, 0.659, -0.235, SAGE_LIGHT, { mat: 'fabric', rot: [-0.1, 0, 0] }),
-    rbox(0.585, 0.40, 0.17, 0.07, 0, 0.659, -0.235, SAGE_LIGHT, { mat: 'fabric', rot: [-0.1, 0, 0] }),
-    rbox(0.585, 0.40, 0.17, 0.07, 0.604, 0.659, -0.235, SAGE_LIGHT, { mat: 'fabric', rot: [-0.1, 0, 0] }),
-
-    // rolled arms
-    rbox(0.20, 0.32, 0.82, 0.06, -1.00, 0.50, -0.06, SAGE, { mat: 'fabric' }),
-    rbox(0.20, 0.32, 0.82, 0.06, 1.00, 0.50, -0.06, SAGE, { mat: 'fabric' }),
-    cyl(0.085, 0.085, 0.82, -1.00, 0.655, -0.06, '#8FA087', { mat: 'fabric', rot: [Math.PI / 2, 0, 0] }, 18),
-    cyl(0.085, 0.085, 0.82, 1.00, 0.655, -0.06, '#8FA087', { mat: 'fabric', rot: [Math.PI / 2, 0, 0] }, 18),
-    sphere(0.085, -1.00, 0.655, 0.35, '#8FA087', { mat: 'fabric' }, 18),
-    sphere(0.085, 1.00, 0.655, 0.35, '#8FA087', { mat: 'fabric' }, 18),
-    torus(0.062, 0.008, -1.00, 0.655, 0.352, SEAM, { mat: 'fabric' }, 18),
-    torus(0.062, 0.008, 1.00, 0.655, 0.352, SEAM, { mat: 'fabric' }, 18),
-
-    // linen lumbar pillow with a brass button
-    rbox(0.52, 0.30, 0.16, 0.075, 0.42, 0.60, -0.02, C.cream, { mat: 'fabric', rot: [-0.18, 0.05, 0.06] }),
-    sphere(0.012, 0.42, 0.60, 0.062, C.brass, { mat: 'metal' }, 10),
-
-    // seat cushion side piping, back channel seams and top rail welt
-    box(0.012, 0.012, 0.66, -0.8965, 0.505, 0.05, SEAM, { mat: 'fabric' }),
-    box(0.012, 0.012, 0.66, 0.8965, 0.505, 0.05, SEAM, { mat: 'fabric' }),
-    box(0.012, 0.012, 0.66, -0.3115, 0.505, 0.05, SEAM, { mat: 'fabric' }),
-    box(0.012, 0.012, 0.66, 0.3115, 0.505, 0.05, SEAM, { mat: 'fabric' }),
-    box(0.006, 0.34, 0.006, -0.86, 0.659, -0.148, SEAM, { mat: 'fabric', rot: [-0.1, 0, 0] }),
-    box(0.006, 0.34, 0.006, 0.86, 0.659, -0.148, SEAM, { mat: 'fabric', rot: [-0.1, 0, 0] }),
-    box(2.18, 0.008, 0.008, 0, 0.803, -0.26, SEAM, { mat: 'fabric' }),
+    ...legs,
+    rbox(2.28,0.045,0.87,0.009,0,0.147,0,C.walnut,{mat:'wood'}),
+    rbox(2.35,0.156,0.93,0.044,0,0.245,0,frame,{mat:'fabric'}),
+    rbox(2.33,0.38,0.16,0.044,0,0.49,-0.395,frame,{mat:'fabric'}),
+    ...[-1,1].map(s => rbox(0.186,0.335,0.86,0.055,s*1.082,0.474,0.02,frame,{mat:'fabric'})),
+    ...[-0.656,0,0.656].flatMap(x => [
+      cushion([0.656,0.763,0.156],[x,0.393,0.093],linen,[-Math.PI/2,0,0],0.92),
+      cushion([0.665,0.525,0.218],[x,0.594,-0.234],linen,[-0.205,0,0],0.46),
+    ]),
+    cushion([0.388,0.383,0.155],[-0.764,0.624,0.028],'#e4dcce',[-0.32,0.29,0.15]),
+    cushion([0.382,0.367,0.163],[0.785,0.623,0.036],'#857969',[-0.34,-0.33,-0.22]),
+    cushion([0.429,0.236,0.138],[0.57,0.561,0.167],'#d7cdbc',[-0.21,-0.13,-0.085]),
   ],
 })

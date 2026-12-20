@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  civitas_studio_lib::run();
+    civitas_studio_lib::run();
 }

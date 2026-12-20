@@ -1,3 +1,4 @@
+import { roadWheel } from '../../wheels'
 import { C, box, cyl, defineModel, rbox } from '../../kit'
 
 const paint = '#e9e5da'
@@ -6,10 +7,7 @@ const tire = '#232629'
 const dark = '#4a4e51'
 
 // axle along X, tread touches y = 0
-const wheel = (x: number, z: number) => [
-  cyl(0.36, 0.36, 0.26, x, 0.36, z, tire, { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 20),
-  cyl(0.205, 0.205, 0.268, x, 0.36, z, steel, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 16),
-]
+const wheel = (x: number, z: number) => roadWheel(x, z, 0.36, 0.26, 0.205, tire, steel, 6)
 
 export default defineModel({
   id: 'car-van',
@@ -78,12 +76,6 @@ export default defineModel({
 
     // cargo crate visible through the rear doors
     rbox(0.7, 0.85, 0.55, 0.02, 0.25, 0.98, -2.18, '#b08b5e'),
-
-    // dark wheel arch panels
-    rbox(0.04, 0.3, 0.92, 0.02, -0.98, 0.58, 1.7, '#35393c'),
-    rbox(0.04, 0.3, 0.92, 0.02, 0.98, 0.58, 1.7, '#35393c'),
-    rbox(0.04, 0.3, 0.92, 0.02, -0.98, 0.58, -1.62, '#35393c'),
-    rbox(0.04, 0.3, 0.92, 0.02, 0.98, 0.58, -1.62, '#35393c'),
 
     // wiper arms on the raked windscreen
     box(0.5, 0.012, 0.014, -0.36, 1.22, 2.42, dark, { mat: 'matte', rot: [-0.3, 0, 0.16] }),

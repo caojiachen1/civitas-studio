@@ -1,4 +1,4 @@
-import { C, box, cone, cyl, defineModel } from '../../kit'
+import { C, box, cone, cyl, defineModel, ico } from '../../kit'
 
 const NEEDLE_DARK = '#2f4a34'
 const NEEDLE_MID = '#37553b'
@@ -47,15 +47,19 @@ export default defineModel({
     cyl(0.07, 0.14, 1.2, 0, 3.2, 0, '#5f4530', { mat: 'wood' }, 8),
     ...resin,
     ...stubs,
-    // staggered needle tiers, each cone slightly rotated for a hand-cut silhouette
-    cone(1.35, 1.55, 0, 2.25, 0, NEEDLE_DARK, { mat: 'foliage', rot: [0, 0.35, 0] }, 10),
-    cone(1.2, 1.45, 0.02, 3.05, 0.01, NEEDLE_MID, { mat: 'foliage', rot: [0, -0.2, 0] }, 10),
-    cone(1.03, 1.35, -0.02, 3.85, -0.01, NEEDLE_LIGHT, { mat: 'foliage', rot: [0, 0.5, 0] }, 10),
-    cone(0.85, 1.25, 0.02, 4.6, 0.02, NEEDLE_DARK, { mat: 'foliage', rot: [0, -0.3, 0] }, 10),
-    cone(0.67, 1.15, 0, 5.32, 0, NEEDLE_MID, { mat: 'foliage', rot: [0, 0.25, 0] }, 10),
-    cone(0.49, 1.0, -0.01, 5.95, 0, NEEDLE_LIGHT, { mat: 'foliage', rot: [0, 0.5, 0] }, 10),
-    cone(0.31, 0.85, 0.01, 6.5, 0.01, NEEDLE_DARK, { mat: 'foliage', rot: [0, -0.4, 0] }, 10),
-    cone(0.14, 0.6, 0, 6.9, 0, NEEDLE_MID, { mat: 'foliage', rot: [0, 0.3, 0] }, 8),
+    // Branch fans overlap at the trunk, taper and twist towards the leader.
+    cyl(0.025,0.11,3.3,0,5.34,0,C.walnut,{mat:'wood'}),
+    ...Array.from({length: 12},(_,row) => {
+      const radius = 1.14 - row*0.085
+      const y = 2.05 + row*0.427
+      return Array.from({length: 7},(_,i) => {
+        const a = i*2*Math.PI/7 + row*2.38
+        const spread = radius*(0.61+0.09*Math.sin(7*a+row))
+        const tint = [NEEDLE_DARK,NEEDLE_MID,NEEDLE_LIGHT][(i+row)%3]
+        return ico(radius*0.425+0.1,Math.cos(a)*spread,y+0.13*Math.sin(a*3),Math.sin(a)*spread,tint,{mat:'foliage'},1)
+      })
+    }).flat(),
+    ico(0.245,0,6.97,0,NEEDLE_LIGHT,{mat:'foliage'},2),
 
     // rough bark plates and sappy scars
     ...Array.from({ length: 7 }, (_, i) => {

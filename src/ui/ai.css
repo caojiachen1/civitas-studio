@@ -1,31 +1,22 @@
 .ai-launch {
   height: 29px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 2px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: #1e1e1e;
-  background:
-    linear-gradient(135deg, #ff6b6b, #ff6b6b 70%);
-  border: 1px solid rgba(232, 232, 232, 0.55);
-  font-size: 10px;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-  transition: 0.16s ease;
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
 }
 
-.ai-launch:hover,
-.ai-launch.is-active {
-  background: linear-gradient(135deg, #e7e7e7, #ff6b6b);
-  box-shadow: 0 0 0 2px rgba(255, 107, 107, 0.18), 0 6px 18px rgba(0, 0, 0, 0.26);
-  transform: translateY(-1px);
+.ai-launch:hover, .ai-launch.is-active {
+  background: var(--accent-soft);
 }
 
 .ai-drawer {
   position: fixed;
-  top: 58px;
+  top: 42px;
   right: 0;
   bottom: 30px;
   z-index: 60;
@@ -34,9 +25,7 @@
   flex-direction: column;
   overflow: hidden;
   border-left: 1px solid #404040;
-  background:
-    radial-gradient(100% 40% at 100% 0%, rgba(255, 107, 107, 0.09), transparent 55%),
-    linear-gradient(180deg, rgba(25, 25, 25, 0.99), rgba(15, 15, 15, 0.995));
+  background: var(--bg);
   box-shadow: -22px 0 60px rgba(0, 0, 0, 0.36);
   animation: ai-drawer-in 0.24s cubic-bezier(0.22, 0.9, 0.3, 1) both;
 }
@@ -66,11 +55,11 @@
 .ai-header-icon {
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   color: #1e1e1e;
-  background: linear-gradient(140deg, #ff6b6b, #ff6b6b);
+  background: linear-gradient(140deg, var(--accent), var(--accent));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 4px 14px rgba(0, 0, 0, 0.3);
   flex: 0 0 auto;
 }
@@ -92,7 +81,7 @@
 }
 
 .ai-title .eyebrow {
-  font-size: 7.5px;
+  font-size: 11px;
   letter-spacing: 0.17em;
   color: var(--accent);
 }
@@ -103,11 +92,11 @@
   gap: 4px;
   height: 21px;
   padding: 0 7px;
-  border-radius: 20px;
+  border-radius: 2px;
   border: 1px solid rgba(193, 193, 193, 0.22);
   background: rgba(193, 193, 193, 0.08);
   color: #d2d2d2;
-  font-size: 8px;
+  font-size: 11px;
   white-space: nowrap;
   max-width: 105px;
   overflow: hidden;
@@ -115,8 +104,8 @@
 }
 
 .ai-mode-pill.is-llm {
-  border-color: rgba(255, 107, 107, 0.25);
-  background: rgba(255, 107, 107, 0.08);
+  border-color: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--accent);
 }
 
@@ -131,7 +120,7 @@
   height: 26px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 2px;
   color: var(--muted);
 }
 
@@ -160,20 +149,20 @@
 .ai-welcome-orb {
   width: 42px;
   height: 42px;
-  border-radius: 13px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   color: var(--accent);
   background:
-    radial-gradient(circle at 35% 20%, rgba(255, 107, 107, 0.24), transparent 60%),
+    radial-gradient(circle at 35% 20%, rgba(255, 255, 255, 0.24), transparent 60%),
     #202020;
-  border: 1px solid rgba(255, 107, 107, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   margin-bottom: 3px;
 }
 
 .ai-welcome .eyebrow {
   color: var(--muted-2);
-  font-size: 7.5px;
+  font-size: 11px;
   letter-spacing: 0.15em;
 }
 
@@ -207,11 +196,11 @@
   align-items: center;
   gap: 7px;
   padding: 7px 9px;
-  border-radius: 7px;
+  border-radius: 2px;
   border: 1px solid var(--border-soft);
   background: rgba(255, 255, 255, 0.018);
   color: var(--text-soft);
-  font-size: 9.5px;
+  font-size: 11px;
   text-align: left;
   transition: 0.14s ease;
 }
@@ -223,8 +212,8 @@
 }
 
 .ai-suggestions button:hover {
-  border-color: rgba(255, 107, 107, 0.3);
-  background: rgba(255, 107, 107, 0.06);
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--accent);
 }
 
@@ -234,7 +223,7 @@
   gap: 6px;
   margin-top: 7px;
   color: var(--muted-2);
-  font-size: 8.5px;
+  font-size: 11px;
   line-height: 1.55;
 }
 
@@ -276,13 +265,13 @@
 .ai-avatar {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   color: var(--accent);
-  border: 1px solid rgba(255, 107, 107, 0.18);
-  background: rgba(255, 107, 107, 0.07);
-  font-size: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 11px;
   font-weight: 700;
   flex: 0 0 auto;
 }
@@ -319,8 +308,8 @@
 
 .ai-message.is-user .ai-bubble {
   border-radius: 9px 3px 9px 9px;
-  border-color: rgba(255, 107, 107, 0.2);
-  background: rgba(255, 107, 107, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
   color: #e8e8e8;
 }
 
@@ -366,16 +355,16 @@
 
 .ai-plan {
   width: 100%;
-  border: 1px solid rgba(255, 107, 107, 0.18);
-  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 2px;
   background:
-    linear-gradient(135deg, rgba(255, 107, 107, 0.055), rgba(255, 255, 255, 0.018));
+    linear-gradient(135deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.018));
   padding: 9px;
 }
 
 .ai-plan.is-destructive {
-  border-color: rgba(255, 107, 107, 0.28);
-  background: linear-gradient(135deg, rgba(255, 107, 107, 0.055), rgba(255, 255, 255, 0.015));
+  border-color: rgba(255, 255, 255, 0.28);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.015));
 }
 
 .ai-plan-head {
@@ -385,7 +374,7 @@
   gap: 8px;
   margin-bottom: 7px;
   color: var(--accent);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -399,7 +388,7 @@
 .ai-plan-head em {
   font-family: var(--mono);
   font-style: normal;
-  font-size: 8px;
+  font-size: 11px;
   color: var(--muted-2);
 }
 
@@ -414,24 +403,24 @@
   align-items: flex-start;
   gap: 6px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.5;
   padding: 2px 0;
 }
 
 .ai-action-item.is-danger {
-  color: #ff6b6b;
+  color: var(--accent);
 }
 
 .ai-action-index {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
-  border-radius: 4px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: 11px;
   color: var(--muted-2);
   background: rgba(255, 255, 255, 0.04);
   margin-top: 1px;
@@ -450,8 +439,8 @@
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  color: #ff6b6b;
-  font-size: 8.5px;
+  color: var(--accent);
+  font-size: 11px;
   line-height: 1.45;
 }
 
@@ -468,10 +457,10 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, #ff6b6b, #ff6b6b);
+  border-radius: 2px;
+  background: linear-gradient(135deg, var(--accent), var(--accent));
   color: #1d1d1d;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 650;
 }
 
@@ -485,7 +474,7 @@
   gap: 5px;
   margin-top: 7px;
   color: var(--accent);
-  font-size: 8.5px;
+  font-size: 11px;
 }
 
 .ai-plan-status.is-cancelled {
@@ -506,20 +495,20 @@
   align-items: center;
   gap: 4px;
   color: var(--teal);
-  font-size: 8.5px;
+  font-size: 11px;
   font-weight: 650;
 }
 
 .ai-plan-result p {
   margin: 0;
   color: var(--muted);
-  font-size: 8.5px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
 .ai-undo-hint {
   color: var(--muted-2);
-  font-size: 7.5px;
+  font-size: 11px;
 }
 
 .ai-plan-error {
@@ -528,9 +517,9 @@
   gap: 4px;
   margin-top: 8px;
   padding-top: 7px;
-  border-top: 1px solid rgba(255, 107, 107, 0.14);
-  color: #ff6b6b;
-  font-size: 8.5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--accent);
+  font-size: 11px;
   line-height: 1.5;
 }
 
@@ -557,14 +546,14 @@
   gap: 6px;
   padding: 6px 6px 6px 9px;
   border: 1px solid #363636;
-  border-radius: 9px;
+  border-radius: 2px;
   background: #131313;
   transition: 0.15s ease;
 }
 
 .ai-input-wrap:focus-within {
-  border-color: rgba(255, 107, 107, 0.45);
-  box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.05);
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
 }
 
 .ai-input-wrap textarea {
@@ -583,17 +572,17 @@
 
 .ai-input-wrap textarea::placeholder {
   color: var(--muted-2);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .ai-send {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   color: #1e1e1e;
-  background: linear-gradient(135deg, #d9d9d9, #ff6b6b);
+  background: linear-gradient(135deg, #d9d9d9, var(--accent));
   flex: 0 0 auto;
 }
 
@@ -614,7 +603,7 @@
   align-items: center;
   gap: 5px;
   color: var(--muted-2);
-  font-size: 8px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -628,12 +617,12 @@
 
 .ai-auto-toggle.is-on .status-indicator {
   background: var(--accent);
-  box-shadow: 0 0 0 2px rgba(255, 107, 107, 0.1);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.1);
 }
 
 .ai-shortcut {
   color: #626262;
-  font-size: 7.5px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -645,7 +634,7 @@
   align-items: center;
   gap: 3px;
   color: var(--muted-2);
-  font-size: 7.5px;
+  font-size: 11px;
 }
 
 .ai-clear:hover {
@@ -671,15 +660,15 @@
 .ai-back {
   height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: 2px;
   border: 1px solid var(--border-soft);
   color: var(--muted);
-  font-size: 8.5px;
+  font-size: 11px;
 }
 
 .ai-back:hover {
   color: var(--accent);
-  border-color: rgba(255, 107, 107, 0.3);
+  border-color: rgba(255, 255, 255, 0.3);
 }
 
 .ai-settings section {
@@ -689,7 +678,7 @@
 .ai-settings h3 {
   margin: 0 0 8px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   font-weight: 650;
@@ -706,7 +695,7 @@
   align-items: center;
   gap: 9px;
   padding: 9px;
-  border-radius: 8px;
+  border-radius: 2px;
   border: 1px solid var(--border-soft);
   background: rgba(255, 255, 255, 0.018);
   color: var(--muted);
@@ -728,7 +717,7 @@
 
 .ai-engine-choice small {
   color: var(--muted-2);
-  font-size: 8px;
+  font-size: 11px;
 }
 
 .ai-engine-choice button:hover {
@@ -736,9 +725,9 @@
 }
 
 .ai-engine-choice button.is-active {
-  border-color: rgba(255, 107, 107, 0.36);
+  border-color: rgba(255, 255, 255, 0.36);
   color: var(--accent);
-  background: rgba(255, 107, 107, 0.065);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .ai-engine-choice button.is-active strong {
@@ -748,14 +737,14 @@
 .ai-settings-note {
   margin: 8px 0 0;
   color: var(--muted-2);
-  font-size: 8.5px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
 .ai-settings-note.is-warning {
-  color: #ff6b6b;
-  border-radius: 6px;
-  background: rgba(255, 107, 107, 0.045);
+  color: var(--accent);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.045);
   padding: 7px 8px;
 }
 
@@ -765,22 +754,22 @@
   gap: 4px;
   margin-bottom: 9px;
   color: var(--muted-2);
-  font-size: 8.5px;
+  font-size: 11px;
 }
 
 .ai-field > input {
   height: 30px;
   border: 1px solid #343434;
-  border-radius: 6px;
+  border-radius: 2px;
   background: #131313;
   color: var(--text-soft);
   padding: 0 8px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-family: var(--mono);
 }
 
 .ai-field > input:focus {
-  border-color: rgba(255, 107, 107, 0.42);
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
 .ai-secret-field {
@@ -790,13 +779,13 @@
   height: 30px;
   padding: 0 7px;
   border: 1px solid #343434;
-  border-radius: 6px;
+  border-radius: 2px;
   background: #131313;
   color: var(--muted-2);
 }
 
 .ai-secret-field:focus-within {
-  border-color: rgba(255, 107, 107, 0.42);
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
 .ai-secret-field input {
@@ -806,7 +795,7 @@
   background: transparent;
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
 }
 
 .ai-secret-field button {
@@ -828,15 +817,15 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  border-radius: 6px;
+  border-radius: 2px;
   border: 1px solid var(--border);
   color: var(--text-soft);
-  font-size: 9px;
+  font-size: 11px;
   background: rgba(255, 255, 255, 0.025);
 }
 
 .ai-test-button:hover:not(:disabled) {
-  border-color: rgba(255, 107, 107, 0.32);
+  border-color: rgba(255, 255, 255, 0.32);
   color: var(--accent);
 }
 
@@ -846,8 +835,8 @@
   gap: 5px;
   margin-top: 7px;
   padding: 6px 7px;
-  border-radius: 6px;
-  font-size: 8.5px;
+  border-radius: 2px;
+  font-size: 11px;
   line-height: 1.5;
   word-break: break-word;
 }
@@ -858,8 +847,8 @@
 }
 
 .ai-test-result.is-error {
-  color: #ff6b6b;
-  background: rgba(255, 107, 107, 0.07);
+  color: var(--accent);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .ai-setting-toggle {
@@ -886,17 +875,7 @@
 
 .ai-setting-toggle small {
   color: var(--muted-2);
-  font-size: 8px;
-}
-
-.ai-setting-toggle.is-on .switch {
-  background: rgba(255, 107, 107, 0.28);
-  border-color: rgba(255, 107, 107, 0.5);
-}
-
-.ai-setting-toggle.is-on .switch-knob {
-  left: 15px;
-  background: var(--accent);
+  font-size: 11px;
 }
 
 @media (max-width: 1380px) {
@@ -953,12 +932,6 @@
 
 
 /* Monochrome Fluent adjustments */
-.ai-drawer {
-  background: rgba(32, 32, 32, 0.94) !important;
-  border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
-  backdrop-filter: blur(30px) saturate(110%);
-  -webkit-backdrop-filter: blur(30px) saturate(110%);
-}
 
 .ai-header,
 .ai-composer {
@@ -975,7 +948,6 @@
   box-shadow: none !important;
 }
 
-.ai-launch,
 .ai-send,
 .ai-execute-button {
   background: #f3f3f3 !important;
@@ -983,7 +955,6 @@
   border-color: #ffffff !important;
 }
 
-.ai-launch svg,
 .ai-send svg,
 .ai-execute-button svg {
   color: #111111 !important;
@@ -998,7 +969,7 @@
 }
 
 .ai-plan.is-destructive {
-  border-color: rgba(255, 107, 107, 0.32) !important;
+  border-color: var(--danger) !important;
 }
 
 .ai-mode-pill,
@@ -1025,7 +996,7 @@
 }
 
 .ai-shortcut {
-  color: #707070 !important;
+  color: var(--muted-2) !important;
 }
 
 .ai-vision-strip {
@@ -1039,7 +1010,7 @@
   margin: 0;
   width: 168px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
+  border-radius: 2px;
   overflow: hidden;
   background: #1c1c1c;
 }
@@ -1070,7 +1041,7 @@
 
 .ai-vision-choice button {
   padding: 8px 6px;
-  border-radius: 8px;
+  border-radius: 2px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.03);
   color: #bcbcbc;
@@ -1092,7 +1063,7 @@
   letter-spacing: 0.04em;
   color: #b9b9b9;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
+  border-radius: 2px;
   padding: 3px 8px;
 }
 

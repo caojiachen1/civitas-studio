@@ -1,4 +1,4 @@
-import { C, box, cone, cyl, defineModel, ico, rbox } from '../../kit'
+import { C, box, cone, cyl, defineModel, ico, rbox, prism } from '../../kit'
 
 const STONE_JOINT = '#8d8c84'
 const CANDLE = '#e6d9c4'
@@ -47,10 +47,15 @@ export default defineModel({
     cyl(0.013, 0.013, 0.28, 0.12, 0.105, -0.03, '#7a5a40', { mat: 'wood', rot: [0, 0.5, Math.PI / 2] }, 6),
     cyl(0.013, 0.013, 0.26, -0.14, 0.105, -0.02, '#7a5a40', { mat: 'wood', rot: [0, -0.6, Math.PI / 2] }, 6),
 
-    // flames
-    cone(0.055, 0.20, -0.12, 0.27, 0.02, '#f2a65a', { mat: 'emissive', opacity: 0.85 }, 10),
-    cone(0.07, 0.24, 0.02, 0.29, 0.0, '#f6b96b', { mat: 'emissive', opacity: 0.8 }, 10),
-    cone(0.05, 0.18, 0.14, 0.26, 0.03, '#f2a65a', { mat: 'emissive', opacity: 0.85 }, 10),
+    // Asymmetric tongues rise from the coals behind the steel grate.
+    ...Array.from({length:13},(_,i) => {
+      const h = 0.095 + 0.117 * (0.5+0.5*Math.sin(i*2.7))
+      const u = i%2 ? 1 : -1
+      return prism([[-0.019,0],[-0.021,h*0.36],[-0.009,h*0.57],[u*0.02,h],[u*0.013+0.01,h*0.54],[0.023,h*0.29],[0.017,0]],
+        0.009,(i-6)*0.038,0.127,0.01+0.04*Math.cos(i),i%3 ? '#e57f29' : '#f2b151',{mat:'emissive',rot:[0,i*0.34,0]})
+    }),
+    ...Array.from({length:11},(_,i)=>cyl(0.005,0.006,0.173,(i-5)*0.068,0.168,0.147,C.blackMetal,{mat:'metal',rot:[0.23,0,0]})),
+    ...[0.095,0.216].map(y=>box(0.71,0.018,0.014,0,y,0.147+(y-0.168)*0.23,C.blackMetal,{mat:'metal'})),
 
     // brass candlesticks
     cyl(0.045, 0.05, 0.015, -0.50, 1.0375, 0.03, C.brass, { mat: 'metal' }, 16),

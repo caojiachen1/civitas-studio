@@ -18,7 +18,24 @@ interface StylePreset {
   exposure: number
 }
 
+const drafting: StylePreset = {
+  sky: ['#f5f6f6', '#f3f4f5', '#eff1f2', '#eef0f1', '#eceff0'],
+  fog: '#eef0f1', fogNear: 55, fogFar: 210,
+  hemiSky: '#ffffff', hemiGround: '#cdcbca', hemiIntensity: 1.34,
+  sun: '#fffaf4', sunIntensity: 1.28, fill: '#f3f7ff', fillIntensity: 0.38,
+  groundTint: '#dedfd9', exposure: 1,
+}
+
 const STYLE_PRESETS: Record<VisualStyle, StylePreset> = {
+  graphite: { ...drafting, sky: ['#202020', '#202020'], fog: '#202020', fogNear: 65, fogFar: 185 },
+  architectural: drafting,
+  studio: {
+    ...drafting, sky: ['#b8c6d3','#e9e6df','#f8f4ee'], fog:'#e9e6df',
+    hemiSky:'#f7f9ff', hemiGround:'#d5c5b0', hemiIntensity:1.16,
+    sun:'#ffeaca', sunIntensity:1.86, fill:'#c1d8f2', fillIntensity:0.49, groundTint:'#dbd6c9',
+  },
+  clay: { ...drafting, sky:['#d0d0d0','#e2e2e2','#efefef'], groundTint:'#d9d6cf', hemiIntensity:1.06, sunIntensity:1.65, fillIntensity:0.29 },
+  hiddenLine: drafting,
   mono: {
     sky: ['#2c2c2c', '#262626', '#222222', '#1d1d1d', '#191919'],
     fog: '#202020',
@@ -31,7 +48,7 @@ const STYLE_PRESETS: Record<VisualStyle, StylePreset> = {
     sunIntensity: 2.35,
     fill: '#b0b0b0',
     fillIntensity: 0.6,
-    groundTint: '#ffffff',
+    groundTint: '#616161',
     exposure: 1,
   },
   daylight: {
@@ -46,7 +63,7 @@ const STYLE_PRESETS: Record<VisualStyle, StylePreset> = {
     sunIntensity: 2.8,
     fill: '#cfe0ea',
     fillIntensity: 0.75,
-    groundTint: '#ddd9cd',
+    groundTint: '#b4c4a1',
     exposure: 1.05,
   },
   sunset: {
@@ -54,9 +71,9 @@ const STYLE_PRESETS: Record<VisualStyle, StylePreset> = {
     fog: '#8a6a5e',
     fogNear: 65,
     fogFar: 310,
-    hemiSky: '#d9b79e',
-    hemiGround: '#3a3130',
-    hemiIntensity: 1.15,
+    hemiSky: '#ffd2a2',
+    hemiGround: '#6f4b42',
+    hemiIntensity: 1.22,
     sun: '#ffb877',
     sunIntensity: 2.7,
     fill: '#6f7f96',
@@ -105,7 +122,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
   canvas.width = size
   canvas.height = size
   const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#2b2b2b'
+  ctx.fillStyle = '#818181'
   ctx.fillRect(0, 0, size, size)
   let seed = 1234567
   const rand = () => {
@@ -117,7 +134,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
     const x = rand() * size
     const y = rand() * size
     const v = Math.floor(rand() * 20) - 10
-    ctx.fillStyle = `rgba(${46 + v},${46 + v},${46 + v},${0.1 + rand() * 0.12})`
+    ctx.fillStyle = `rgba(${126 + v},${126 + v},${126 + v},${0.1 + rand() * 0.12})`
     ctx.beginPath()
     ctx.ellipse(x, y, 18 + rand() * 48, 12 + rand() * 30, rand() * 3.14, 0, Math.PI * 2)
     ctx.fill()
@@ -127,7 +144,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
     const x = rand() * size
     const y = rand() * size
     const v = Math.floor(rand() * 30) - 15
-    ctx.fillStyle = `rgba(${54 + v},${54 + v},${54 + v},${0.2 + rand() * 0.26})`
+    ctx.fillStyle = `rgba(${134 + v},${134 + v},${134 + v},${0.2 + rand() * 0.26})`
     ctx.beginPath()
     ctx.ellipse(x, y, 1.5 + rand() * 7, 1 + rand() * 3.6, rand() * 3.14, 0, Math.PI * 2)
     ctx.fill()
@@ -136,7 +153,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 4800; i++) {
     const x = rand() * size
     const y = rand() * size
-    ctx.strokeStyle = `rgba(${62 + rand() * 28},${62 + rand() * 28},${62 + rand() * 24},${0.1 + rand() * 0.14})`
+    ctx.strokeStyle = `rgba(${142 + rand() * 28},${142 + rand() * 28},${142 + rand() * 24},${0.1 + rand() * 0.14})`
     ctx.lineWidth = 0.7 + rand() * 0.8
     ctx.beginPath()
     ctx.moveTo(x, y)
@@ -188,6 +205,7 @@ function makeGrid(): THREE.Mesh {
   geometry.rotateX(-Math.PI / 2)
   const uniforms = {
     uCenter: { value: new THREE.Vector2(0, 0) },
+    uDark: { value: false },
   }
   const material = new THREE.ShaderMaterial({
     transparent: true,
@@ -203,6 +221,7 @@ function makeGrid(): THREE.Mesh {
     `,
     fragmentShader: /* glsl */ `
       uniform vec2 uCenter;
+      uniform bool uDark;
       varying vec3 vWorld;
       float gridLine(vec2 coord, float cell) {
         vec2 c = coord / cell;
@@ -217,6 +236,10 @@ function makeGrid(): THREE.Mesh {
         float fade = 1.0 - smoothstep(24.0, 95.0, dTarget);
         float camFade = 1.0 - smoothstep(100.0, 260.0, distance(c, cameraPosition.xz));
         float alpha = (minor + major) * fade * camFade;
+        if (uDark) {
+          float footprint = max(fwidth(c.x), fwidth(c.y));
+          alpha *= (1.0 - smoothstep(0.08,0.42,footprint)) * 0.155;
+        }
         if (alpha < 0.004) discard;
         vec3 color = mix(vec3(0.62), vec3(0.86), step(0.2, major));
         gl_FragColor = vec4(color, alpha);
@@ -224,6 +247,7 @@ function makeGrid(): THREE.Mesh {
     `,
   })
   const mesh = new THREE.Mesh(geometry, material)
+  material.allowOverride = false
   mesh.position.y = 0.006
   mesh.renderOrder = 1
   mesh.frustumCulled = false
@@ -232,6 +256,7 @@ function makeGrid(): THREE.Mesh {
 }
 
 export interface EnvironmentRig {
+  ground: THREE.Mesh
   grid: THREE.Mesh
   sun: THREE.DirectionalLight
   sunTarget: THREE.Object3D
@@ -267,9 +292,10 @@ export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRender
   sun.shadow.camera.near = 1
   sun.shadow.camera.far = 190
   sun.shadow.bias = -0.0004
-  sun.shadow.normalBias = 0.045
+  sun.shadow.normalBias = 0.018
   const sunTarget = new THREE.Object3D()
   sun.target = sunTarget
+  sun.shadow.camera.layers.enable(1)
   scene.add(sun)
   scene.add(sunTarget)
 
@@ -295,10 +321,11 @@ export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRender
   const grid = makeGrid()
   scene.add(grid)
 
+  const sunOffset = new THREE.Vector3(46,58,28)
   const update = (target: THREE.Vector3) => {
     const uniforms = grid.userData.gridUniforms as { uCenter: { value: THREE.Vector2 } }
     uniforms.uCenter.value.set(target.x, target.z)
-    sun.position.set(target.x + 46, target.y + 58, target.z + 28)
+    sun.position.copy(target).add(sunOffset)
     sunTarget.position.set(target.x, target.y, target.z)
     sunTarget.updateMatrixWorld()
     fill.position.set(target.x - 35, target.y + 30, target.z - 24)
@@ -307,8 +334,13 @@ export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRender
 
   const applyStyle = (style: VisualStyle) => {
     const preset = STYLE_PRESETS[style]
+    if (style === 'sunset') sunOffset.set(-65,17,37)
+    else if (style === 'studio') sunOffset.set(28,42,56)
+    else sunOffset.set(46,58,28)
+    update(sunTarget.position)
+    grid.userData.gridUniforms.uDark.value = style === 'graphite'
     const previous = scene.background
-    scene.background = makeSkyTexture(style)
+    scene.background = style === 'graphite' ? new THREE.Color('#202020') : makeSkyTexture(style)
     if (previous instanceof THREE.Texture) previous.dispose()
     if (scene.fog instanceof THREE.Fog) {
       scene.fog.color.set(preset.fog)
@@ -322,10 +354,14 @@ export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRender
     sun.intensity = preset.sunIntensity
     fill.color.set(preset.fill)
     fill.intensity = preset.fillIntensity
+    // In enclosed rooms the sky and sun are often occluded. Balance the
+    // reflected light as well so the time of day still reads indoors.
+    scene.environmentIntensity = style === 'sunset' ? 0.25 : style === 'daylight' ? 0.65 : 0.5
     groundMaterial.color.set(preset.groundTint)
+    if (preset === drafting) groundMaterial.color.multiplyScalar(2.65)
     renderer.toneMappingExposure = preset.exposure
   }
   applyStyle('mono')
 
-  return { grid, sun, sunTarget, hemi, fill, groundMaterial, applyStyle, update }
+  return { ground, grid, sun, sunTarget, hemi, fill, groundMaterial, applyStyle, update }
 }

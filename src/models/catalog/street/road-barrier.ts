@@ -83,7 +83,7 @@ export default defineModel({
 
     // ground anchor pins through the cross feet
     ...[0.8, -0.8].flatMap((x) =>
-      [0.11, -0.11].map((z) => cyl(0.009, 0.009, 0.09, x, 0.035, z, C.graphite, { mat: 'metal' }, 6)),
+      [0.11, -0.11].map((z) => cyl(0.009, 0.009, 0.074, x, 0.048, z, C.graphite, { mat: 'metal' }, 6)),
     ),
 
     // pressed end caps closing both rails

@@ -1,3 +1,4 @@
+import { objectScale } from './objectSize'
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -6,11 +7,10 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
 import { STLExporter } from 'three/addons/exporters/STLExporter.js'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import type { EditorScene } from './engine'
+import { isValidDocument, isValidView } from './projectValidation'
 import { useEditor } from './store'
 import { useRuntime } from './runtime'
-import {
-  buildWall,
-} from './builders/walls'
+import { buildWall } from './builders/walls'
 import { buildPath } from './builders/paths'
 import { buildSlab } from './builders/slabs'
 import { buildRoof } from './builders/roofs'
@@ -25,6 +25,7 @@ import {
   saveFileWithDialog,
   type FileFilter,
 } from './platform'
+import { wallJoints } from './wallJoints'
 import type { CustomAsset, EditorDocument, Entity, OpeningEntity, ProjectFile, ViewState, WallEntity } from './types'
 
 const PROJECT_FILTERS: FileFilter[] = [
@@ -35,6 +36,7 @@ const MODEL_FILTERS: FileFilter[] = [
   { name: '3D 模型', extensions: ['glb', 'gltf', 'obj', 'stl'] },
 ]
 const AUTOSAVE_KEY = 'civitas-studio:autosave:v1'
+let preserveUnreadableAutosave = false
 
 export interface ProjectPayload {
   app: 'civitas-studio'
@@ -44,20 +46,7 @@ export interface ProjectPayload {
   savedAt: number
 }
 
-export function isValidDocument(value: unknown): value is EditorDocument {
-  if (!value || typeof value !== 'object') return false
-  const doc = value as Partial<EditorDocument>
-  return (
-    doc.schemaVersion === 1 &&
-    typeof doc.projectName === 'string' &&
-    Array.isArray(doc.levels) &&
-    doc.levels.length > 0 &&
-    typeof doc.entities === 'object' &&
-    doc.entities !== null &&
-    Array.isArray(doc.entityOrder) &&
-    Array.isArray(doc.customAssets)
-  )
-}
+export { isValidDocument }
 
 export function getProjectPayload(engine: EditorScene | null): ProjectPayload {
   const state = useEditor.getState()
@@ -66,18 +55,19 @@ export function getProjectPayload(engine: EditorScene | null): ProjectPayload {
     app: 'civitas-studio',
     version: 1,
     doc: session ? cityDocWithInterior(session, state.doc) : structuredClone(state.doc),
-    view: session ? undefined : engine?.getView(),
+    view: session ? undefined : engine?.getProjectView(),
     savedAt: Date.now(),
   }
 }
 
 export async function saveProjectToFile(engine: EditorScene | null): Promise<boolean> {
   try {
+    const revision = useEditor.getState().revision
     const payload = getProjectPayload(engine)
     const name = `${sanitizeFileName(payload.doc.projectName)}.civitas`
     const path = await saveFileWithDialog(name, JSON.stringify(payload, null, 2), PROJECT_FILTERS, 'application/json')
     if (!path) return false
-    useEditor.getState().markClean()
+    if (useEditor.getState().revision === revision) useEditor.getState().markClean()
     useRuntime.getState().toast(`项目已保存${path ? `：${path.split(/[\\/]/).pop()}` : ''}`, 'success')
     return true
   } catch (error) {
@@ -88,13 +78,17 @@ export async function saveProjectToFile(engine: EditorScene | null): Promise<boo
 }
 
 export function parseProjectText(text: string): { doc: EditorDocument; view?: ViewState } {
-  const parsed = JSON.parse(text) as Partial<ProjectPayload> | EditorDocument
+  return parseProject(JSON.parse(text))
+}
+
+function parseProject(parsed: Partial<ProjectPayload> | EditorDocument) {
   let doc: EditorDocument | null = null
   let view: ViewState | undefined
-  if ('doc' in parsed && parsed.doc) {
+  if (parsed && typeof parsed === 'object' && 'doc' in parsed && parsed.doc) {
+    if (parsed.version !== undefined && parsed.version !== 1) throw new Error('不支持的项目文件版本')
     if (!isValidDocument(parsed.doc)) throw new Error('项目文件结构无效')
     doc = parsed.doc
-    view = (parsed as ProjectPayload).view
+    if (isValidView(parsed.view)) view = parsed.view
   } else if (isValidDocument(parsed)) {
     doc = parsed
   }
@@ -112,10 +106,13 @@ export async function openProjectFromFile(engine: EditorScene | null): Promise<b
     if (!file) return false
     const text = new TextDecoder().decode(file.bytes)
     const { doc, view } = parseProjectText(text)
-    useEditor.getState().loadDocument(doc)
+    const current = useEditor.getState()
+    if (current.buildingSession) throw new Error('请先退出正在编辑的建筑')
+    if (current.dirty && !window.confirm('当前项目有未保存的更改，打开其他项目会替换这些更改。继续打开吗？')) return false
+    current.loadDocument(doc)
     if (engine) {
       if (view) engine.setView(view)
-      else window.setTimeout(() => engine.focusAll(), 120)
+      else engine.focusAll()
     }
     useRuntime.getState().toast(`已打开「${doc.projectName}」`, 'success')
     return true
@@ -127,8 +124,9 @@ export async function openProjectFromFile(engine: EditorScene | null): Promise<b
 }
 
 export function writeAutosave(engine: EditorScene | null): boolean {
+  if (preserveUnreadableAutosave) return false
   try {
-    const payload = getProjectPayload(engine)
+    const payload = { ...getProjectPayload(engine), dirty: useEditor.getState().dirty }
     localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(payload))
     return true
   } catch (error) {
@@ -137,23 +135,42 @@ export function writeAutosave(engine: EditorScene | null): boolean {
   }
 }
 
-export function readAutosave(): { doc: EditorDocument; view?: ViewState } | null {
+export function readAutosave(): { doc: EditorDocument; view?: ViewState; dirty: boolean } | null {
   try {
     const raw = localStorage.getItem(AUTOSAVE_KEY)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<ProjectPayload>
-    if (!isValidDocument(parsed.doc)) return null
-    return { doc: parsed.doc, view: parsed.view }
+    try {
+      const parsed = JSON.parse(raw)
+      // Older backups lack a dirty flag. Protect them until an explicit save.
+      const restored = { ...parseProject(parsed), dirty: parsed.dirty !== false }
+      preserveUnreadableAutosave = false
+      return restored
+    } catch {
+      // Before the fallback scene can be saved, preserve the sole copy even
+      // when localStorage is full or a previous recovery already exists.
+      preserveUnreadableAutosave = true
+      const key = AUTOSAVE_KEY + ':recovery'
+      const previous = localStorage.getItem(key)
+      if (previous === null) localStorage.setItem(key, raw)
+      preserveUnreadableAutosave = previous !== null && previous !== raw
+      return null
+    }
   } catch {
+    preserveUnreadableAutosave = true
     return null
   }
+}
+
+export function isAutosaveBlocked() {
+  return preserveUnreadableAutosave
 }
 
 export function clearAutosave() {
   try {
     localStorage.removeItem(AUTOSAVE_KEY)
+    preserveUnreadableAutosave = false
   } catch {
-    // ignore
+    // Keep the write guard if clearing fails.
   }
 }
 
@@ -283,6 +300,7 @@ function stripVertexPbrAttributes(geometry: THREE.BufferGeometry): THREE.BufferG
   const stripped = geometry.clone()
   stripped.deleteAttribute('aRoughness')
   stripped.deleteAttribute('aMetalness')
+  stripped.deleteAttribute('aFinish')
   return stripped
 }
 
@@ -311,12 +329,13 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
   root.name = doc.projectName || 'Civitas Scene'
   const levels = new Map(doc.levels.map((level) => [level.id, level.elevation]))
   const entities = Object.values(doc.entities)
+  const joints = wallJoints(entities)
   const openings = entities.filter((entity): entity is OpeningEntity => entity.kind === 'opening')
   for (const entity of entities) {
     let object: THREE.Object3D | null = null
     if (entity.kind === 'wall') {
       const wallOpenings = openings.filter((item) => item.wallId === entity.id)
-      object = buildWall(entity, wallOpenings, levels.get(entity.levelId) ?? 0)
+      object = buildWall(entity, wallOpenings, levels.get(entity.levelId) ?? 0, joints.get(entity.id))
     } else if (entity.kind === 'path') {
       object = buildPath(entity, levels.get(entity.levelId) ?? 0)
     } else if (entity.kind === 'slab') {
@@ -335,9 +354,9 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
         object = createCustomInstance(entity.modelId)
       }
       if (object) {
-        object.position.set(entity.x, levels.get(entity.levelId) ?? 0, entity.z)
+        object.position.set(entity.x, (levels.get(entity.levelId) ?? 0) + (entity.offsetY ?? 0), entity.z)
         object.rotation.y = entity.rot
-        object.scale.set(entity.scale, entity.scale * (entity.scaleY ?? 1), entity.scale)
+        object.scale.set(...objectScale(entity))
       }
     }
     if (object) {

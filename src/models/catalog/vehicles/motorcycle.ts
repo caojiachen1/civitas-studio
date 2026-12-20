@@ -99,7 +99,8 @@ export default defineModel({
     box(0.012, 0.018, 0.68, 0.075, 0.33, -0.4, dark, { mat: 'metal' }),
 
     // side stand
-    cyl(0.012, 0.012, 0.42, -0.18, 0.2, -0.33, dark, { mat: 'metal', rot: [0.12, 0, 0.3] }, 10),
+    cyl(0.012, 0.012, 0.417, -0.18, 0.207, -0.33, dark, { mat: 'metal', rot: [0.12, 0, -0.3] }, 12),
+    rbox(0.064, 0.012, 0.052, 0.005, -0.242, 0.006, -0.354, dark, { mat: 'metal' }),
 
     // front turn signals on short stalks
     cyl(0.008, 0.008, 0.1, -0.11, 0.9, 0.7, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 8),

@@ -3,6 +3,7 @@ export type Vec3 = [number, number, number]
 
 export type ToolId =
   | 'select'
+  | 'measure'
   | 'plan'
   | 'building'
   | 'wall'
@@ -39,13 +40,19 @@ export type SurfaceKind =
   | 'wood'
   | 'metal'
   | 'glass'
+  | 'mirror'
   | 'ceramic'
   | 'stone'
+  | 'marble'
   | 'foliage'
   | 'gloss'
   | 'emissive'
 
 export interface PartOptions {
+  /** Preserve flat facets and the specified number of sides. */
+  polygonal?: boolean
+  /** Edge radius in metres. Set zero for adjoining panels. */
+  edge?: number
   mat?: SurfaceKind
   rot?: Vec3
   opacity?: number
@@ -69,6 +76,11 @@ export type Part =
   | { shape: 'ico'; r: number; detail: number; pos: Vec3; color: string; opts?: PartOptions }
   | { shape: 'cone'; r1: number; r2: number; h: number; seg: number; pos: Vec3; color: string; opts?: PartOptions }
   | { shape: 'torus'; r: number; tube: number; seg: number; pos: Vec3; color: string; opts?: PartOptions }
+  | { shape: 'tube'; path: Vec3[]; radius: number; pos: Vec3; color: string; opts?: PartOptions }
+  | { shape: 'lathe'; profile: Vec2[]; scaleZ?: number; pos: Vec3; color: string; opts?: PartOptions }
+  | { shape: 'cushion'; size: Vec3; firmness: number; pos: Vec3; color: string; opts?: PartOptions }
+  | { shape: 'quilt'; size: Vec3; drop: number; foot: boolean; pos: Vec3; color: string; opts?: PartOptions }
+  | { shape: 'shell'; size: Vec3; lift: number; pos: Vec3; color: string; opts?: PartOptions }
   | { shape: 'prism'; points: Vec2[]; depth: number; pos: Vec3; color: string; opts?: PartOptions }
 
 export interface ModelDef {
@@ -81,6 +93,10 @@ export interface ModelDef {
   placement?: PlacementRule
   wallAlign?: boolean
   noCollide?: boolean
+  worktop?: number
+  // In local x,z coordinates. Kept clear when placing smaller objects.
+  basin?: [number, number, number, number]
+  tap?: [number, number, number]
   shadow?: boolean
   parts: Part[]
 }
@@ -127,7 +143,10 @@ export interface ObjectEntity {
   z: number
   rot: number
   scale: number
+  scaleX?: number
   scaleY?: number
+  scaleZ?: number
+  offsetY?: number
 }
 
 export interface SlabHole {
@@ -153,7 +172,7 @@ export interface SlabEntity {
   holes?: SlabHole[]
 }
 
-export type SlabStyle = 'wood' | 'oak' | 'concrete' | 'tile' | 'stone' | 'deck'
+export type SlabStyle = 'wood' | 'oak' | 'concrete' | 'tile' | 'stone' | 'deck' | 'slate'
 
 export interface RoofEntity {
   id: string
@@ -267,7 +286,11 @@ export interface EditorDocument {
   customAssets: CustomAsset[]
 }
 
+export const ELEVATIONS = { south: 0, west: -Math.PI / 2, north: Math.PI, east: Math.PI / 2 } as const
+export type Projection = 'perspective' | 'parallel' | keyof typeof ELEVATIONS
+
 export interface ViewState {
+  parallel?: boolean
   target: Vec3
   distance: number
   azimuth: number
@@ -309,18 +332,41 @@ export interface PathOptions {
 }
 
 export type RenderQuality = 'auto' | 'high' | 'balanced' | 'low'
-export type VisualStyle = 'mono' | 'daylight' | 'sunset' | 'blueprint'
+export const VISUAL_STYLES = {
+  architectural: '材质线稿', studio: '柔光材质', daylight: '日光', sunset: '黄昏', clay: '白模研究',
+  graphite: '黑白线稿', hiddenLine: '消隐线', blueprint: '蓝图', mono: '深色',
+} as const
+export type VisualStyle = keyof typeof VISUAL_STYLES
+export function hasLinework(style: VisualStyle) {
+  return style === 'graphite' || style === 'architectural' || style === 'hiddenLine' || style === 'blueprint' || style === 'mono'
+}
+export function usesDepthPass(style: VisualStyle) {
+  return hasLinework(style) || style === 'studio' || style === 'clay'
+}
+export function isVisualStyle(value: string): value is VisualStyle {
+  return Object.hasOwn(VISUAL_STYLES, value)
+}
+
+export const GRID_STEPS_MM = [1, 5, 10, 25, 50, 100, 250, 500, 1000] as const
+export type GridStep = (typeof GRID_STEPS_MM)[number]
 
 export interface EditorSettings {
+  gridStepMm: GridStep
+  lengthUnit: 'm' | 'mm'
+  showDimensions: boolean
+  joinWallEnds: boolean
   gridSnap: boolean
   angleSnap: boolean
   showGrid: boolean
   showRoofs: boolean
   isolateLevel: boolean
   planMode: boolean
+  planSite: boolean
+  sectionHeight: number | null
   shadows: boolean
   quality: RenderQuality
   visualStyle: VisualStyle
+  lineWeight: number
 }
 
 export interface WallDefaults {
@@ -349,6 +395,9 @@ export interface RoofDefaults {
 }
 
 export interface PlanOptions {
+  fixedSize: boolean
+  width: number
+  depth: number
   autoSlab: boolean
   autoDoor: boolean
   autoWindow: boolean
@@ -398,6 +447,10 @@ export const WINDOW_STYLES: WindowStyleDef[] = [
   { id: 'small', name: '高窗', width: 0.9, height: 0.7, sill: 1.75, panes: 1 },
 ]
 
+export function windowPaneCount(style: string) {
+  return WINDOW_STYLES.find(window => window.id === style)?.panes ?? 2
+}
+
 export const WALL_COLORS = [
   { id: 'ivory', name: '暖白', color: '#e8e0d2' },
   { id: 'chalk', name: '白垩', color: '#f1efea' },
@@ -414,6 +467,7 @@ export const SLAB_STYLES: { id: SlabStyle; name: string; color: string; top: str
   { id: 'oak', name: '橡木地板', color: '#8a6847', top: '#b08c62', roughness: 0.5 },
   { id: 'concrete', name: '清水混凝土', color: '#6b6d6e', top: '#b7b8b4', roughness: 0.9 },
   { id: 'tile', name: '石材瓷砖', color: '#b9b7af', top: '#d8d5cc', roughness: 0.35 },
+  { id: 'slate', name: '炭灰岩板 · 900', color: '#454445', top: '#585757', roughness: 0.69 },
   { id: 'stone', name: '天然石材', color: '#7d7c74', top: '#a9a79b', roughness: 0.65 },
   { id: 'deck', name: '户外木平台', color: '#6b5540', top: '#987654', roughness: 0.75 },
 ]

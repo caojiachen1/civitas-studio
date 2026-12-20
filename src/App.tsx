@@ -4,16 +4,16 @@ import { setEditorScene } from './editor/engineRef'
 import { useEditor } from './editor/store'
 import { useRuntime } from './editor/runtime'
 import { createSampleDocument, SAMPLE_VIEW } from './editor/sample'
-import { openProjectFromFile, readAutosave, saveProjectToFile, writeAutosave } from './editor/fileIO'
+import { isAutosaveBlocked, openProjectFromFile, readAutosave, saveProjectToFile, writeAutosave } from './editor/fileIO'
 import { Topbar } from './ui/Topbar'
 import { ToolRail } from './ui/ToolRail'
 import { LeftPanel } from './ui/LeftPanel'
 import { Inspector } from './ui/Inspector'
 import { StatusBar } from './ui/StatusBar'
-import { HelpModal, SceneOverlay, Toasts } from './ui/Overlays'
+import { HelpModal, SceneOverlay, Toasts, ViewTabs } from './ui/Overlays'
 import { AiDrawer } from './ui/AiDrawer'
-import { initMcp } from './mcp/store'
-import { useMcp } from './mcp/store'
+import { initMcp, useMcp } from './mcp/store'
+import { PanelLeft, PanelRight } from 'lucide-react'
 import { installAutomationIds } from './ui/automation'
 import type { PanelId } from './ui/panels'
 
@@ -21,6 +21,8 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement>(null)
   const [activePanel, setActivePanel] = useState<PanelId>('select')
   const [ready, setReady] = useState(false)
+  const [left, setLeft] = useState(true)
+  const [right, setRight] = useState(true)
   const [bootstrapError, setBootstrapError] = useState('')
 
   useEffect(() => {
@@ -42,6 +44,11 @@ export default function App() {
     try {
       const saved = readAutosave()
       useEditor.getState().newProject(saved?.doc ?? createSampleDocument())
+      if (saved?.dirty) useEditor.setState({ dirty: true })
+      if (isAutosaveBlocked()) {
+        warnedQuota = true
+        useRuntime.getState().toast('无法读取或复制原备份，自动备份已暂停。请使用 Ctrl+S 保存项目文件', 'warn')
+      }
       engine = new EditorScene(container)
       setEditorScene(engine)
       engine.setView(saved?.view ?? SAMPLE_VIEW)
@@ -49,10 +56,12 @@ export default function App() {
         useRuntime.getState().toast('已恢复上次会话的自动备份', 'info')
       }
       lastDoc = useEditor.getState().doc
-      setReady(true)
+      queueMicrotask(() => { if (engine) setReady(true) })
     } catch (error) {
       console.error(error)
-      setBootstrapError(error instanceof Error ? error.message : String(error))
+      engine?.dispose()
+      setEditorScene(null)
+      queueMicrotask(() => setBootstrapError(error instanceof Error ? error.message : String(error)))
       return
     }
 
@@ -67,8 +76,8 @@ export default function App() {
       }, 650)
     }
 
-    const unsubscribe = useEditor.subscribe((state) => {
-      if (state.doc !== lastDoc) {
+    const unsubscribe = useEditor.subscribe((state, prev) => {
+      if (state.doc !== lastDoc || state.dirty !== prev.dirty) {
         lastDoc = state.doc
         scheduleAutosave()
       }
@@ -93,21 +102,24 @@ export default function App() {
       unsubscribe()
       setEditorScene(null)
       engine?.dispose()
+      engine = null
     }
   }, [])
 
   const activatePanel = (id: PanelId) => {
+    setLeft(true)
     const store = useEditor.getState()
-    if (id === 'plan' && activePanel === 'plan' && store.settings.planMode) {
+    if (id === 'plan' && store.tool === 'plan' && store.settings.planMode) {
       store.patchSettings({ planMode: false })
       return
     }
-    const keepPlan = id === 'plan' || id === 'wall' || id === 'openings' || id === 'slab' || id === 'roof'
+    const keepPlan = !['citygen', 'building'].includes(id)
     if (store.settings.planMode && !keepPlan) store.patchSettings({ planMode: false })
     setActivePanel(id)
     if (id === 'select' || id === 'citygen') store.setTool('select')
+    else if (id === 'measure') store.setTool('measure')
     else if (id === 'plan') {
-      store.setTool('plan')
+      store.setTool(id)
       if (!store.settings.planMode) store.patchSettings({ planMode: true })
     } else if (id === 'building') store.setTool('select')
     else if (id === 'wall') store.setTool('wall')
@@ -123,27 +135,36 @@ export default function App() {
     }
   }
 
+  const panel = useEditor((s) => s.tool === 'select' && ['wall', 'measure', 'erase', 'slab', 'openings', 'plan', 'roof', 'roads', 'water'].includes(activePanel) ? 'select' : activePanel)
   return (
-    <div className="app-shell" data-ui-scope="app">
+    <div className={['app-shell', !left && 'hide-left', !right && 'hide-right'].filter(Boolean).join(' ')} data-ui-scope="app">
       <Topbar />
-      <ToolRail activePanel={activePanel} onActivate={activatePanel} />
-      <LeftPanel activePanel={activePanel} />
-      <main className="viewport" ref={containerRef} data-ui-scope="viewport">
-        {ready && <SceneOverlay />}
-        {!ready && (
-          <div className="boot-overlay">
-            <div className="boot-mark">
-              <span />
-              <span />
-              <span />
+      <ToolRail activePanel={panel} onActivate={activatePanel} />
+      <LeftPanel activePanel={panel} />
+      <div className="view-workspace">
+        <ViewTabs />
+        <main className="viewport" ref={containerRef} data-ui-scope="viewport">
+          {ready && <SceneOverlay />}
+          {!ready && (
+            <div className="boot-overlay">
+              <div className="boot-mark">
+                <span />
+                <span />
+                <span />
+              </div>
+              <strong>{bootstrapError ? '场景初始化失败' : '正在准备建造场地'}</strong>
+              <p>{bootstrapError || '加载几何、材质与示例城市…'}</p>
             </div>
-            <strong>{bootstrapError ? '场景初始化失败' : '正在准备建造场地'}</strong>
-            <p>{bootstrapError || '加载几何、材质与示例城市…'}</p>
-          </div>
-        )}
-      </main>
+          )}
+        </main>
+      </div>
       <Inspector />
-      <StatusBar />
+      <StatusBar>
+        <div className="dock-toggles">
+          <button type="button" className="icon-button" aria-pressed={left} aria-label="工具面板" title="显示或隐藏工具面板" onClick={() => setLeft(!left)}><PanelLeft size={15}/></button>
+          <button type="button" className="icon-button" aria-pressed={right} aria-label="项目与属性面板" title="显示或隐藏项目与属性面板" onClick={() => setRight(!right)}><PanelRight size={15}/></button>
+        </div>
+      </StatusBar>
       <AiDrawer />
       <Toasts />
       <HelpModal />

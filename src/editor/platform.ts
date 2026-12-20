@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 export interface FileFilter {
   name: string
   extensions: string[]
@@ -50,7 +51,6 @@ export async function saveFileWithDialog(
   const { save } = await import('@tauri-apps/plugin-dialog')
   const path = await save({ defaultPath: suggestedName, filters })
   if (!path) return null
-  const { invoke } = await import('@tauri-apps/api/core')
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
   await invoke('save_file', { path, base64Data: bytesToBase64(bytes) })
   return path
@@ -63,24 +63,12 @@ function pickBrowserFile(accept: string): Promise<File | null> {
     input.accept = accept
     input.style.display = 'none'
     document.body.appendChild(input)
-    let settled = false
-    input.addEventListener('change', () => {
-      settled = true
+    const finish = () => {
       resolve(input.files?.[0] ?? null)
       input.remove()
-    })
-    window.addEventListener(
-      'focus',
-      () => {
-        window.setTimeout(() => {
-          if (!settled) {
-            resolve(null)
-            input.remove()
-          }
-        }, 600)
-      },
-      { once: true },
-    )
+    }
+    input.addEventListener('change', finish, { once: true })
+    input.addEventListener('cancel', finish, { once: true })
     input.click()
   })
 }
@@ -97,7 +85,6 @@ export async function openFileWithDialog(
   const { open } = await import('@tauri-apps/plugin-dialog')
   const selected = await open({ multiple: false, filters })
   if (!selected || Array.isArray(selected)) return null
-  const { invoke } = await import('@tauri-apps/api/core')
   const base64Data = await invoke<string>('read_file_base64', { path: selected })
   const bytes = base64ToBytes(base64Data)
   return {

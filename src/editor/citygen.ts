@@ -170,7 +170,7 @@ export function findCityAnchor(
       if (entity.kind === 'object') {
         const fp = footprints.get(entity.modelId)
         if (!fp) continue
-        if (obbOverlap(rect, objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale), 1.5)) return false
+        if (obbOverlap(rect, objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity), 1.5)) return false
         continue
       }
       if (entity.kind === 'slab' || entity.kind === 'roof') {
@@ -261,7 +261,7 @@ function propFits(draft: CityDraft, x: number, z: number, clearance = 0.7, mode:
   for (const prop of draft.props) {
     const fp = draft.footprints.get(prop.modelId)
     if (!fp) continue
-    if (obbOverlap(objectOBB(x, z, 0, 1.2, 1.2), objectOBB(prop.x, prop.z, prop.rot, fp[0], fp[1], prop.scale), 0.4)) {
+    if (obbOverlap(objectOBB(x, z, 0, 1.2, 1.2), objectOBB(prop.x, prop.z, prop.rot, fp[0], fp[1], prop.scale, prop), 0.4)) {
       return false
     }
   }
@@ -700,7 +700,7 @@ export function generateCity(
     )
     for (const prop of draft.props) {
       const fp = draft.footprints.get(prop.modelId) ?? [1, 1]
-      const propObb = objectOBB(prop.x, prop.z, prop.rot, fp[0], fp[1], prop.scale)
+      const propObb = objectOBB(prop.x, prop.z, prop.rot, fp[0], fp[1], prop.scale, prop)
       if (buildingObbs.some((obb) => obbOverlap(propObb, obb, 0.2))) removed.add(prop.id)
     }
     if (removed.size > 0) {

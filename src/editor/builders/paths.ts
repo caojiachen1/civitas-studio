@@ -368,7 +368,7 @@ const detailMaterials: PathDetailMaterials = {
   rock: rockMat,
   joint: drainMat,
   marker: markerMat,
-  foliage: hedgeMat,
+  foliage: getSurfaceMaterial('foliage','#658052',1,'double'),
   trunk: woodFence,
 }
 
@@ -458,6 +458,7 @@ function createWaterMaterial(waveScale = 1): THREE.ShaderMaterial {
       }
     `,
   })
+  material.name = 'water|'+(waveScale ? 'river' : 'pond')
   waterMaterials.push(material)
   return material
 }

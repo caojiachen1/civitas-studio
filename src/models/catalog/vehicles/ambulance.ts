@@ -1,4 +1,5 @@
-import { C, box, cyl, defineModel, rbox } from '../../kit'
+import { roadWheel } from '../../wheels'
+import { C, box, defineModel, rbox } from '../../kit'
 
 const paint = '#eeebe3'
 const paintDeep = '#e2ded3'
@@ -9,11 +10,7 @@ const chrome = C.steel
 const blue = '#6f93b8'
 
 // axle along X, tread touches y = 0
-const wheel = (x: number, z: number) => [
-  cyl(0.36, 0.36, 0.26, x, 0.36, z, tire, { mat: 'matte', rot: [0, 0, Math.PI / 2] }, 20),
-  cyl(0.21, 0.21, 0.27, x, 0.36, z, chrome, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 18),
-  cyl(0.075, 0.075, 0.276, x, 0.36, z, dark, { mat: 'metal', rot: [0, 0, Math.PI / 2] }, 12),
-]
+const wheel = (x: number, z: number) => roadWheel(x, z, 0.36, 0.26, 0.21, tire, chrome, 6)
 
 export default defineModel({
   id: 'ambulance',
@@ -25,10 +22,10 @@ export default defineModel({
   placement: 'on-road',
   parts: [
     // wheels
-    ...wheel(-0.82, 1.6),
-    ...wheel(0.82, 1.6),
-    ...wheel(-0.82, -1.55),
-    ...wheel(0.82, -1.55),
+    ...wheel(-0.86, 1.6),
+    ...wheel(0.86, 1.6),
+    ...wheel(-0.86, -1.55),
+    ...wheel(0.86, -1.55),
 
     // low body, high rear treatment box and cab shell
     rbox(1.96, 0.62, 4.95, 0.1, 0, 0.9, 0, paint, { mat: 'gloss' }),

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { wallJoints } from './wallJoints'
 import { buildWall } from './builders/walls'
 import { buildSlab } from './builders/slabs'
 import { buildRoof } from './builders/roofs'
@@ -398,11 +399,9 @@ export function createBuildingEntity(
   }
 }
 
-function rotatePoint(x: number, z: number, rot: number, inverse: boolean): Vec2 {
-  const angle = inverse ? -rot : rot
-  const c = Math.cos(angle)
-  const s = Math.sin(angle)
-  if (inverse) return [x * c - z * s, x * s + z * c]
+function rotatePoint(x: number, z: number, rot: number): Vec2 {
+  const c = Math.cos(rot)
+  const s = Math.sin(rot)
   return [x * c + z * s, -x * s + z * c]
 }
 
@@ -414,10 +413,10 @@ function transformEntity(
 ): Entity {
   const mapPoint = (point: Vec2): Vec2 => {
     if (inverse) {
-      const [x, z] = rotatePoint(point[0] - building.x, point[1] - building.z, -building.rot, true)
+      const [x, z] = rotatePoint(point[0] - building.x, point[1] - building.z, -building.rot)
       return [x, z]
     }
-    const [x, z] = rotatePoint(point[0], point[1], building.rot, false)
+    const [x, z] = rotatePoint(point[0], point[1], building.rot)
     return [x + building.x, z + building.z]
   }
   if (entity.kind === 'opening') return entity
@@ -429,15 +428,16 @@ function transformEntity(
       points: entity.points.map(mapPoint),
     }
   }
-  const [x, z] = inverse
-    ? rotatePoint(entity.x - building.x, entity.z - building.z, -building.rot, true)
-    : (() => {
-        const [rx, rz] = rotatePoint(entity.x, entity.z, building.rot, false)
-        return [rx + building.x, rz + building.z]
-      })()
+  const [x, z] = mapPoint([entity.x, entity.z])
   const rot = inverse ? entity.rot - building.rot : entity.rot + building.rot
-  if (entity.kind === 'object') return { ...entity, x: x as number, z: z as number, rot }
-  if (entity.kind === 'slab') return { ...entity, x, z, rot }
+  if (entity.kind === 'object') return { ...entity, x, z, rot }
+  if (entity.kind === 'slab') {
+    const holes = entity.holes?.map((hole) => {
+      const [hx, hz] = mapPoint([hole.x, hole.z])
+      return { ...hole, x: hx, z: hz, rot: hole.rot + (inverse ? -building.rot : building.rot) }
+    })
+    return { ...entity, x, z, rot, holes }
+  }
   if (entity.kind === 'roof') {
     return { ...entity, x, z, rot, eaveY: inverse ? entity.eaveY - baseElevation : entity.eaveY + baseElevation }
   }
@@ -514,6 +514,7 @@ export function cityDocWithInterior(
     const interior = worldToInterior(worldDoc, building, session.baseElevation)
     city.entities[session.buildingId] = {
       ...building,
+      name: worldDoc.projectName,
       interior,
       floors: interior.levels.length,
     }
@@ -569,6 +570,7 @@ function mergeBuildingParts(source: THREE.Group): THREE.Group {
 export function buildBuildingShell(building: BuildingEntity): THREE.Group {
   const interior = building.interior
   const shellIds = new Set(interior.shellWallIds)
+  const joints = wallJoints(Object.values(interior.entities).filter(e => shellIds.has(e.id)))
   const source = new THREE.Group()
   const levelById = new Map(interior.levels.map((level) => [level.id, level]))
   for (const entity of Object.values(interior.entities)) {
@@ -577,7 +579,7 @@ export function buildBuildingShell(building: BuildingEntity): THREE.Group {
       const openings = Object.values(interior.entities).filter(
         (item): item is OpeningEntity => item.kind === 'opening' && item.wallId === entity.id,
       )
-      source.add(buildWall(entity, openings, level?.elevation ?? 0))
+      source.add(buildWall(entity, openings, level?.elevation ?? 0, joints.get(entity.id)))
     } else if (entity.kind === 'slab') {
       const level = levelById.get(entity.levelId)
       source.add(buildSlab(entity, level?.elevation ?? 0))

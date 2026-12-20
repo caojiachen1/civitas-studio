@@ -65,7 +65,7 @@ export default defineModel({
     // Arched mirror: walnut frame, brass liner, glass
     prism(arch(0.33, 0.34), 0.035, 0, 0.88, -0.225, '#6b4b34', { mat: 'wood' }),
     prism(arch(0.304, 0.33), 0.012, 0, 0.89, -0.204, '#c39a5c', { mat: 'metal' }),
-    prism(arch(0.28, 0.315), 0.006, 0, 0.9, -0.196, C.glass, { mat: 'glass', opacity: 0.7 }),
+    prism(arch(0.28, 0.315), 0.006, 0, 0.9, -0.196, '#eceff0', { mat: 'mirror' }),
 
     // Cosmetics: tray, perfume, cream jar and brush cup
     rbox(0.3, 0.01, 0.18, 0.006, -0.2, 0.805, 0, '#75533a', { mat: 'wood' }),
@@ -82,10 +82,9 @@ export default defineModel({
     cyl(0.004, 0.004, 0.1, -0.1, 0.902, -0.01, C.walnut, { mat: 'wood' }, 8),
     cyl(0.004, 0.004, 0.1, -0.088, 0.9, -0.032, C.walnut, { mat: 'wood' }, 8),
 
-    // mirror corner rosettes, glass highlight and drawer reveals
+    // mirror corner rosettes and drawer reveals
     sphere(0.018, -0.318, 1.2, -0.19, C.brass, { mat: 'metal' }, 10),
     sphere(0.018, 0.318, 1.2, -0.19, C.brass, { mat: 'metal' }, 10),
-    box(0.10, 0.5, 0.002, -0.1, 1.25, -0.192, '#e3efec', { mat: 'glass', opacity: 0.16, rot: [0, 0, 0.12] }),
     box(0.33, 0.004, 0.005, 0.345, 0.738, 0.184, '#8f6d44', { mat: 'wood' }),
     box(0.33, 0.004, 0.005, 0.345, 0.448, 0.184, '#8f6d44', { mat: 'wood' }),
     box(0.006, 0.56, 0.005, 0.181, 0.455, 0.184, '#8f6d44', { mat: 'wood' }),

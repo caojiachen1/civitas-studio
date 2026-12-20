@@ -1,8 +1,8 @@
 import * as THREE from 'three'
 
 export const GHOST_VALID_MATERIAL = new THREE.MeshStandardMaterial({
-  color: '#e8e8e8',
-  emissive: '#4a4a4a',
+  color: '#bebebe',
+  emissive: '#686868',
   emissiveIntensity: 0.32,
   transparent: true,
   opacity: 0.52,
@@ -23,6 +23,8 @@ export const GHOST_INVALID_MATERIAL = new THREE.MeshStandardMaterial({
   depthWrite: false,
   side: THREE.DoubleSide,
 })
+
+GHOST_VALID_MATERIAL.allowOverride = GHOST_INVALID_MATERIAL.allowOverride = false
 
 export const SELECTION_MATERIAL = new THREE.LineBasicMaterial({
   color: '#ffffff',

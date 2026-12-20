@@ -1,4 +1,6 @@
-import type { Entity, ModelDef, PathEntity, Vec2, WallEntity } from './types'
+import { getModel } from '../models/registry'
+import type { ObjectShape } from './objectSize'
+import type { Entity, ModelDef, ObjectEntity, PathEntity, Vec2, WallEntity } from './types'
 import {
   distanceToPathCenter,
   dist2,
@@ -28,8 +30,8 @@ export function wallOBB(wall: WallEntity): OBB {
   }
 }
 
-export function objectOBB(x: number, z: number, rot: number, w: number, d: number, scale = 1): OBB {
-  return { x, z, hw: (w * scale) / 2, hd: (d * scale) / 2, rot }
+export function objectOBB(x: number, z: number, rot: number, w: number, d: number, scale = 1, shape: ObjectShape = {}): OBB {
+  return { x, z, hw: w * scale * (shape.scaleX ?? 1) / 2, hd: d * scale * (shape.scaleZ ?? 1) / 2, rot }
 }
 
 function onAsphalt(x: number, z: number, entities: Entity[]): boolean {
@@ -49,7 +51,10 @@ export function checkWallPlacement(
   ignoreId?: string,
 ): CheckResult {
   const length = dist2(a, b)
-  if (length < 0.25) return { valid: false, reason: '墙体太短（至少 0.25 m）' }
+  if (![...a, ...b, thickness, length].every(Number.isFinite) || thickness <= 0) {
+    return { valid: false, reason: '墙体坐标或厚度无效' }
+  }
+  if (length < 0.25 - 1e-9) return { valid: false, reason: '墙体太短（至少 0.25 m）' }
   if (isPointOnWater(a[0], a[1], entities) || isPointOnWater(b[0], b[1], entities)) {
     return { valid: false, reason: '不能在河面上建造墙体' }
   }
@@ -63,19 +68,86 @@ export function checkWallPlacement(
       const angleA = Math.atan2(b[1] - a[1], b[0] - a[0])
       const angleB = Math.atan2(entity.b[1] - entity.a[1], entity.b[0] - entity.a[0])
       const parallel = Math.abs(Math.sin(angleA - angleB)) < 0.02
-      if (parallel) {
-        const existing = wallOBB(entity)
-        if (obbOverlap(obb, existing, -0.035)) {
-          const dx = Math.abs(obb.x - existing.x)
-          const dz = Math.abs(obb.z - existing.z)
-          if (dx < (obb.hw + existing.hw) * 0.9 && dz < 0.3) {
-            return { valid: false, reason: '这段墙与已有墙体重叠' }
-          }
-        }
+      if (parallel && obbOverlap(obb, wallOBB(entity), -1e-6)) {
+        return { valid: false, reason: '这段墙与已有墙体重叠' }
       }
     }
   }
   return OK
+}
+
+// Axis-aligned in the host's local frame. A contact is valid only when the
+// whole footprint rests on the top and the sink cutout remains clear.
+export function onWorktop(base: OBB, model: ModelDef, item: OBB) {
+  if (!model.worktop) return false
+  const c = Math.cos(base.rot), s = Math.sin(base.rot)
+  const dx = item.x - base.x, dz = item.z - base.z
+  const x = dx * c - dz * s, z = dx * s + dz * c
+  const angle = item.rot - base.rot
+  const a = Math.abs(Math.cos(angle)), b = Math.abs(Math.sin(angle))
+  if (Math.abs(x) + a*item.hw + b*item.hd > base.hw + 1e-6 ||
+      Math.abs(z) + b*item.hw + a*item.hd > base.hd + 1e-6) return false
+  if (!model.basin) return true
+  const [bx,bz,w,d] = model.basin
+  const sx = 2*base.hw / model.footprint[0], sz = 2*base.hd / model.footprint[1]
+  const local = { x, z, rot: angle, hw: item.hw, hd: item.hd }
+  if (model.tap) {
+    const [tx, tz, r] = model.tap
+    if (obbOverlap(local, objectOBB(tx * sx, tz * sz, 0, 2 * r * sx, 2 * r * sz))) return false
+  }
+  return !obbOverlap(local, objectOBB(bx * sx, bz * sz, 0, w * sx, d * sz))
+}
+
+// Derive support from the pre-edit geometry. This also handles v1 files
+// without adding persistent parent IDs or changing the sizes of appliances.
+export function moveWorktopItems(before: ObjectEntity, after: ObjectEntity, entities: Entity[]) {
+  const changes = new Map<string, ObjectEntity>()
+  const model = getModel(before.modelId)
+  if (!model?.worktop || before.modelId !== after.modelId) return changes
+  const base = objectOBB(before.x, before.z, before.rot, ...model.footprint, before.scale, before)
+  const next = objectOBB(after.x, after.z, after.rot, ...model.footprint, after.scale, after)
+  const y = (before.offsetY ?? 0) + model.worktop * before.scale * (before.scaleY ?? 1)
+  const offsetY = (after.offsetY ?? 0) + model.worktop * after.scale * (after.scaleY ?? 1)
+  const c = Math.cos(before.rot), s = Math.sin(before.rot)
+  const cos = Math.cos(after.rot), sin = Math.sin(after.rot)
+  for (const item of entities) {
+    if (item.kind !== 'object' || item.id === before.id || item.levelId !== before.levelId ||
+        Math.abs((item.offsetY ?? 0) - y) > 0.00051) continue
+    const def = getModel(item.modelId)
+    if (!def || def.worktop || def.noCollide) continue
+    const bounds = objectOBB(item.x, item.z, item.rot, ...def.footprint, item.scale, item)
+    if (!onWorktop(base, model, bounds)) continue
+    const dx = item.x - base.x, dz = item.z - base.z
+    const u = (dx * c - dz * s) * next.hw / base.hw
+    const v = (dx * s + dz * c) * next.hd / base.hd
+    const x = next.x + u * cos + v * sin, z = next.z - u * sin + v * cos
+    const rot = item.rot + (after.rot - before.rot)
+    changes.set(item.id, { ...item, x, z, rot, offsetY, levelId: after.levelId })
+  }
+  return changes
+}
+
+export function checkWorktopResize(before: ObjectEntity, after: ObjectEntity, entities: Entity[]) {
+  const model = getModel(before.modelId)
+  if (!model) return null
+  const bounds = (o: ObjectEntity, def: ModelDef) => objectOBB(o.x, o.z, o.rot, ...def.footprint, o.scale, o)
+  const error = '调整后物品会超出台面或与水槽冲突'
+  if (model.worktop) {
+    const base = bounds(after, model)
+    for (const item of moveWorktopItems(before, after, entities).values()) {
+      const def = getModel(item.modelId)
+      if (def && !onWorktop(base, model, bounds(item, def))) return error
+    }
+  } else if (!model.noCollide && before.offsetY) {
+    for (const host of entities) {
+      if (host.kind !== 'object' || host.levelId !== before.levelId) continue
+      const def = getModel(host.modelId)
+      if (!def?.worktop || Math.abs((host.offsetY ?? 0) + def.worktop * host.scale * (host.scaleY ?? 1) - before.offsetY) > 0.00051) continue
+      const base = bounds(host, def)
+      if (onWorktop(base, def, bounds(before, model)) && !onWorktop(base, def, bounds(after, model))) return error
+    }
+  }
+  return null
 }
 
 export function checkObjectPlacement(
@@ -88,7 +160,12 @@ export function checkObjectPlacement(
   entities: Entity[],
   footprints: Map<string, [number, number]>,
   ignoreId?: string,
+  shape: ObjectShape = {},
 ): CheckResult {
+  if (![x, z, rot, shape.offsetY ?? 0].every(Number.isFinite) ||
+      ![scale, shape.scaleX ?? 1, shape.scaleY ?? 1, shape.scaleZ ?? 1].every(v => Number.isFinite(v) && v > 0)) {
+    return { valid: false, reason: '构件尺寸或位置无效' }
+  }
   if (Math.abs(x) > 280 || Math.abs(z) > 280) return { valid: false, reason: '超出可建造范围' }
   const rule = model.placement ?? 'any'
   const water = isPointOnWater(x, z, entities, 0.05)
@@ -100,16 +177,26 @@ export function checkObjectPlacement(
     if (rule === 'indoor' || rule === 'outdoor') return { valid: false, reason: '请将其放置在路边的地面上' }
   }
   if (model.noCollide) return OK
-  const obb = objectOBB(x, z, rot, model.footprint[0], model.footprint[1], scale)
+  const obb = objectOBB(x, z, rot, model.footprint[0], model.footprint[1], scale, shape)
+  const bottom = shape.offsetY ?? 0
+  const top = bottom + model.height * scale * (shape.scaleY ?? 1)
   for (const entity of entities) {
     if (entity.id === ignoreId) continue
     if (entity.kind === 'object' && entity.levelId === levelId) {
       const fp = footprints.get(entity.modelId)
       if (!fp) continue
-      const other = objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale)
+      const def = getModel(entity.modelId)
+      if (def?.noCollide) continue
+      const otherBottom = entity.offsetY ?? 0
+      const otherTop = otherBottom + (def?.height ?? Infinity) * entity.scale * (entity.scaleY ?? 1)
+      if (bottom >= otherTop - 0.0001 || top <= otherBottom + 0.0001) continue
+      const other = objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity)
+      if (def?.worktop && Math.abs(bottom - otherBottom - def.worktop * entity.scale * (entity.scaleY ?? 1)) <= 0.00051 && onWorktop(other, def, obb)) continue
+      if (model.worktop && Math.abs(otherBottom - bottom - model.worktop * scale * (shape.scaleY ?? 1)) <= 0.00051 && onWorktop(obb, model, other)) continue
       if (obbOverlap(obb, other, -0.012)) return { valid: false, reason: '与已有物件重叠' }
     }
     if (entity.kind === 'wall' && entity.levelId === levelId) {
+      if (bottom >= entity.height || top <= 0) continue
       if (obbOverlap(obb, wallOBB(entity), -0.025)) return { valid: false, reason: '与墙体碰撞' }
     }
   }
@@ -126,18 +213,57 @@ export function checkOpeningPlacement(
   ignoreId?: string,
 ): CheckResult {
   const length = dist2(wall.a, wall.b)
-  if (offset - width / 2 < 0.12) return { valid: false, reason: '距离墙体端点太近' }
-  if (offset + width / 2 > length - 0.12) return { valid: false, reason: '距离墙体端点太近' }
-  if (sill + height > wall.height - 0.06) return { valid: false, reason: '洞口超出墙体高度' }
+  if (![length, offset, width, height, sill, wall.height].every(Number.isFinite) || width <= 0 || height <= 0 || sill < 0) {
+    return { valid: false, reason: '门窗尺寸或位置无效' }
+  }
+  if (offset - width / 2 < 0.12 - 1e-9) return { valid: false, reason: '距离墙体端点太近' }
+  if (offset + width / 2 > length - 0.12 + 1e-9) return { valid: false, reason: '距离墙体端点太近' }
+  if (sill + height > wall.height - 0.06 + 1e-9) return { valid: false, reason: '洞口超出墙体高度' }
   for (const entity of openings) {
     if (entity.kind !== 'opening' || entity.wallId !== wall.id || entity.id === ignoreId) continue
     const aMin = offset - width / 2
     const aMax = offset + width / 2
     const bMin = entity.offset - entity.width / 2
     const bMax = entity.offset + entity.width / 2
-    if (aMin < bMax + 0.1 && aMax > bMin - 0.1) return { valid: false, reason: '与已有门窗重叠' }
+    if (aMin < bMax + 0.1 - 1e-9 && aMax > bMin - 0.1 + 1e-9) return { valid: false, reason: '与已有门窗重叠' }
   }
   return OK
+}
+
+export function checkWallEdit(wall: WallEntity, entities: Entity[]): CheckResult {
+  if (!Number.isFinite(wall.height) || wall.height <= 0) return { valid: false, reason: '墙高无效' }
+  const check = checkWallPlacement(wall.a, wall.b, wall.thickness, wall.levelId, entities, wall.id)
+  if (!check.valid) return check
+  for (const opening of entities) {
+    if (opening.kind !== 'opening' || opening.wallId !== wall.id) continue
+    const fit = checkOpeningPlacement(wall, opening.offset, opening.width, opening.height, opening.sill, [])
+    if (!fit.valid) return { valid: false, reason: '已有门窗无法保留，' + fit.reason }
+  }
+  return OK
+}
+
+// Only coincident endpoints belong to a joint. A wall crossing a segment or
+// ending on its middle must not pull the entire host along with it.
+export function wallJointEdit(before: WallEntity, next: WallEntity, entities: Entity[], join: boolean) {
+  const changes = new Map<string, WallEntity>([[next.id, next]])
+  if (join && next.levelId === before.levelId && (before.a !== next.a || before.b !== next.b)) {
+    const move = (p: Vec2) => {
+      if (before.a !== next.a && dist2(p, before.a) <= 0.001) return next.a
+      if (before.b !== next.b && dist2(p, before.b) <= 0.001) return next.b
+      return p
+    }
+    for (const e of entities) {
+      if (e.kind !== 'wall' || e.levelId !== before.levelId || e.id === before.id) continue
+      const a = move(e.a), b = move(e.b)
+      if (a !== e.a || b !== e.b) changes.set(e.id, { ...e, a, b })
+    }
+  }
+  const candidate = entities.map((e) => changes.get(e.id) ?? e)
+  for (const wall of changes.values()) {
+    const check = checkWallEdit(wall, candidate)
+    if (!check.valid) return { ...check, changes }
+  }
+  return { ...OK, changes }
 }
 
 function pointInOBB(x: number, z: number, obb: OBB, margin: number): boolean {
@@ -157,9 +283,6 @@ export function checkBuildingPlacement(
   footprints: Map<string, [number, number]>,
   ignoreId?: string,
 ): CheckResult {
-  if (Math.abs(building.x) + building.width / 2 > 275 || Math.abs(building.z) + building.depth / 2 > 275) {
-    return { valid: false, reason: '超出可建造范围' }
-  }
   const obb = objectOBB(building.x, building.z, building.rot, building.width, building.depth)
   const c = Math.cos(building.rot)
   const s = Math.sin(building.rot)
@@ -176,6 +299,9 @@ export function checkBuildingPlacement(
     ),
   ]
   for (const point of corners) {
+    if (Math.abs(point[0]) > 275 || Math.abs(point[1]) > 275) {
+      return { valid: false, reason: '超出可建造范围' }
+    }
     if (isPointOnWater(point[0], point[1], entities, 0.2)) {
       return { valid: false, reason: '建筑不能建在水面上' }
     }
@@ -212,7 +338,7 @@ export function checkBuildingPlacement(
       if (entity.levelId !== levelId) continue
       const fp = footprints.get(entity.modelId)
       if (!fp) continue
-      if (obbOverlap(obb, objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale), -0.02)) {
+      if (obbOverlap(obb, objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity), -0.02)) {
         return { valid: false, reason: '与已有物件重叠' }
       }
       continue
