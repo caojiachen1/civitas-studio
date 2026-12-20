@@ -1,11 +1,16 @@
 ---
 name: drive-civitas-studio
-description: Drive the running Civitas Studio desktop app through its local MCP/REST API on 127.0.0.1:8971 — build and edit cities, buildings, rooms, walls, doors/windows, slabs, roads, rivers, furniture and interiors, and capture or inspect the live 3D scene from any camera angle. Use when the user asks to model a Civitas Studio scene, connect an agent to Civitas MCP, list or fix Civitas entities, run visual QA, or take multi-angle screenshots. Triggers: Civitas Studio, 城市建造工坊, Civitas MCP, 8971, 一键建城, 建模, 多角度截图, 视觉验收.
+description: >-
+  Operate Civitas Studio (城市建造工坊) through the running desktop app’s local MCP or REST API.
+  Use for Civitas modeling, floor plans, precise edits, interior cameras, multi-angle inspection,
+  drawing styles, live relational snapping, fused road junctions, performance diagnostics,
+  and real Blender Cycles PNG or transparent rendering. Supports 建模、平面图、剖切、多角度截图、
+  建筑线稿、长度比例吸附、道路交汇、实时抗锯齿、日照方向、室内渲染 and visual QA.
 ---
 
 # Drive Civitas Studio
 
-Operate the live Civitas Studio desktop app via its localhost MCP/REST API. The API dispatches into the running webview, so every action changes the scene the user is looking at and every screenshot reflects the real viewport.
+Operate the live Civitas Studio desktop app via its localhost MCP/REST API. The API dispatches into the running webview, so edits affect the open project. Inspect it before editing. Temporary captures and Cycles renders restore the camera without committing a project change.
 
 All commands below use paths relative to this skill directory (the folder containing this `SKILL.md`). `cd` there before running them; if the session cwd is elsewhere, resolve the skill folder first.
 
@@ -19,7 +24,7 @@ node scripts/civitas.mjs status
 ```
 
 The CLI auto-scans ports 8971-8994. If it reports `Cannot reach`, start `Civitas Studio.exe` (or `npm run tauri:dev`) and start MCP from the plug icon panel.
-If a bearer token is configured, export `CIVITAS_TOKEN`. Use `CIVITAS_URL` only when the port is custom.
+If a bearer token is configured, use `CIVITAS_TOKEN` privately. Never print or transmit it elsewhere. With multiple instances, pin `CIVITAS_URL=http://127.0.0.1:PORT` to the intended app before making changes. Run `node scripts/civitas.mjs tools` for the tool list. Older builds can have the same 58 tools but lack the extended screenshot schema. Check `cameras` first.
 
 ## Golden workflow
 
@@ -52,7 +57,24 @@ node scripts/civitas.mjs views --id building_xxx --ring 8 --max 900 --out shots/
 node scripts/civitas.mjs shot '{"eye":[2,1.7,1],"target":[6,1.5,4],"fov":60,"clean":true}'
 ```
 
-Then read the saved JPEG paths with an image-capable model before deciding the next edit. Re-capture the same angles after changes.
+Inspect saved images at the same angles before and after each material change. Record actual paths and sizes.
+
+## Drawings and Cycles
+
+Use the desktop app’s `get_screenshot` for both. Start with `scene` to check the current view, selection, settings and dirty state. For a fixed pose, pass a JSON file with an `eye` and `target`, or choose an entity ID from `cameras`. Keep the camera still during a style series. Avoid switching the live camera or permanently changing the project style for exports.
+
+```bash
+node scripts/civitas.mjs cameras
+node scripts/civitas.mjs styles --styles architectural,graphite,hiddenLine,studio --max 1440 --out shots/drawings
+node scripts/civitas.mjs shot --style blueprint --clean --png --max 1440 --out shots/drawings
+node scripts/civitas.mjs render --light day --azimuth 156 --elevation 40 --samples 16 --max 960 --out shots/proof
+node scripts/civitas.mjs render --light sunset --transparent --samples 128 --max 2560 --out shots/final
+```
+
+- For an interior, pass `--interior ID` to `shot`, `styles` or `render`. Choose an actual active-level entity, not a catalog model ID. See [worked examples](references/workflows.md#repeatable-drawings-and-cycles).
+- `styles` defaults to nine clean viewport PNGs. The UI remains monochrome. For a flat plan use `shot --clean --png` in the plan workspace.
+- Cycles uses original materials, the visible model, the viewport aspect ratio and a local Blender executable. It requires an uncut 3D view. Check `scene.settings.planMode` and `sectionHeight` before rendering. If a requested change to the live view is temporary, record and restore the prior settings and camera.
+- Inspect a low-sample proof first. Check the returned renderer, pixel dimensions, framing, shadows, glazing and alpha. Use `--cpu` if required. Render one job at a time. Report missing Blender or a failed job explicitly. Never label a viewport screenshot as a Cycles render.
 
 ## Custom shell in one atomic plan
 
@@ -110,7 +132,7 @@ node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift_id","allA
 - A stair/escalator model alone does not cut the floor: call `cut_floor_opening` or use the Inspector's stairwell buttons; use `scaleY` so the flight reaches the next floor.
 - Destructive: `clear_level`, `new_project`, `open_project` require explicit confirmation; save before replacing the project.
 - File tools need absolute paths and the desktop app; imported models are embedded into the project file.
-- MCP calls time out after 120 s. Split huge cities or batches.
+- Ordinary calls time out after 120 s. Cycles calls have 1800 s. Split large batches.
 
 ## Failure playbook
 
@@ -125,8 +147,18 @@ node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift_id","allA
 
 ## Resources
 
-- `scripts/civitas.mjs` — zero-dependency CLI: `status`, `scene`, `find`, `tools`, `call`, `batch`, `views`, `shot`, `undo`, `redo`, `focus-all`. Saves screenshots and never prints base64.
+- `scripts/civitas.mjs` — zero-dependency CLI: `status`, `scene`, `find`, `tools`, `call`, `batch`, `views`, `cameras`, `shot`, `styles`, `render`, `undo`, `redo`, `focus-all`. Saves screenshots and never prints base64.
 - `references/api.md` — all 58 tools, parameters, result shape, constants and limits.
-- `references/workflows.md` — full recipes: custom house, villa/interior, city generation, visual QA, import, save/open, editing, direct MCP calls, troubleshooting.
+- `references/workflows.md` — full recipes: custom house, villa/interior, city generation, visual QA, import, save/open, editing, relational snapping, road junction QA, direct MCP calls, troubleshooting.
+
+## Precision and realtime viewport
+
+During interactive edits, keep snapping enabled and use Shift for an intentional free placement. Placement combines grid, endpoints, midpoints, same-axis alignment, parallel/perpendicular directions, and equal or fractional lengths from nearby walls and roads. Common fractions include 1/2, 1/3, 2/3, 1/4 and 3/4, and the cursor hint reports the active relation.
+
+Roads on one level are analysed as a network. Crossings and endpoint contacts receive one fused carriageway and curb patch so separate road ribbons do not leave an untrimmed overlap. Validate straight, T-shaped, angled and unequal-width junctions before adding detailed street furniture.
+
+During motion, architectural and graphite views keep FXAA and MSAA active. Adaptive quality reduces distant building geometry, shadow refresh frequency and linework detail before it reduces anti-aliasing. Cached building silhouette proxies are used only for distant unselected buildings while moving. Captures, selected buildings and idle refinement restore full geometry.
+
+For performance QA, use `get_scene` render diagnostics and compare orbit and pan FPS, draw calls and triangles in a dense scene. Record `getRenderDiagnostics()` values with the result.
 
 For deeper API semantics read `references/api.md`; for step-by-step modeling sessions read `references/workflows.md`.

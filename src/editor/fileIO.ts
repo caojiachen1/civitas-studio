@@ -12,6 +12,7 @@ import { useEditor } from './store'
 import { useRuntime } from './runtime'
 import { buildWall } from './builders/walls'
 import { buildPath } from './builders/paths'
+import { roadNetwork } from './roadNetwork'
 import { buildSlab } from './builders/slabs'
 import { buildRoof } from './builders/roofs'
 import { buildBuildingShell, cityDocWithInterior } from './buildings'
@@ -330,6 +331,7 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
   const levels = new Map(doc.levels.map((level) => [level.id, level.elevation]))
   const entities = Object.values(doc.entities)
   const joints = wallJoints(entities)
+  const roadLayouts = roadNetwork(entities)
   const openings = entities.filter((entity): entity is OpeningEntity => entity.kind === 'opening')
   for (const entity of entities) {
     let object: THREE.Object3D | null = null
@@ -337,7 +339,7 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
       const wallOpenings = openings.filter((item) => item.wallId === entity.id)
       object = buildWall(entity, wallOpenings, levels.get(entity.levelId) ?? 0, joints.get(entity.id))
     } else if (entity.kind === 'path') {
-      object = buildPath(entity, levels.get(entity.levelId) ?? 0)
+      object = buildPath(entity, levels.get(entity.levelId) ?? 0, { roads: entities.filter((e): e is import('./types').PathEntity => e.kind === 'path'), layouts: roadLayouts })
     } else if (entity.kind === 'slab') {
       object = buildSlab(entity, levels.get(entity.levelId) ?? 0)
     } else if (entity.kind === 'roof') {

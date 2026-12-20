@@ -16,9 +16,22 @@ const gutterMat = getSurfaceMaterial('metal', '#4d5153')
 const warmWall = getSurfaceMaterial('matte', '#ddd4c3')
 const flatGravel = getPlainMaterial('#a7a39a', { roughness: 0.96 })
 
+const roofMaterials = new Map<string,THREE.MeshStandardMaterial>()
+
 function finishMaterial(finish: RoofFinish, doubleSide = false) {
-  const def = FINISHES[finish]
-  return getSurfaceMaterial(def.metalness > 0.2 ? 'metal' : 'matte', def.color, 1, doubleSide ? 'double' : 'front')
+  const key = finish + (doubleSide ? '-double' : '')
+  let material = roofMaterials.get(key)
+  if (!material) {
+    const def = FINISHES[finish]
+    const kind = def.metalness > 0.2 ? 'metal' : finish === 'shingle' ? 'wood' : 'stone'
+    material = new THREE.MeshStandardMaterial({
+      name: kind + '|roof|' + finish,
+      color: def.color, roughness: def.roughness, metalness: def.metalness,
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    })
+    roofMaterials.set(key,material)
+  }
+  return material
 }
 
 function lineMaterial(finish: RoofFinish) {
@@ -61,6 +74,24 @@ function addGableEnds(col: GeometryCollector, width: number, depth: number, rise
 
 function addRidge(col: GeometryCollector, len: number, y: number, finish: RoofFinish, alongX = true) {
   col.addBox(alongX ? len : 0.28, 0.1, alongX ? 0.28 : len, 0, y, 0, lineMaterial(finish))
+}
+
+// Open eaves trough with a rolled lip, end stops and regularly spaced straps.
+function addGutter(col: GeometryCollector, w:number, edge:number, side:number) {
+  const width = w+0.14
+  const z = (out:number)=>edge+side*out
+  col.addBox(width,0.012,0.136,0,-0.101,z(0.09),gutterMat)
+  for (const out of [0.027,0.153]) {
+    col.addBox(width,0.12,0.01,0,-0.035,z(out),gutterMat)
+  }
+  col.addCylinder(new THREE.Vector3(-width/2,0.024,z(0.153)),new THREE.Vector3(width/2,0.024,z(0.153)),0.011,gutterMat,16)
+  for (const end of [-1,1]) col.addBox(0.009,0.12,0.116,end*(width-0.009)/2,-0.035,z(0.09),gutterMat)
+  const count = Math.min(160, Math.ceil(w/0.8))
+  for (let i=0;i<count;i++) {
+    const x = w*((i+0.5)/count-0.5)
+    col.addBox(0.024,0.01,0.18,x,-0.112,z(0.074),gutterMat)
+    col.addBox(0.024,0.12,0.009,x,-0.052,z(0.162),gutterMat)
+  }
 }
 
 function addGable(col: GeometryCollector, entity: RoofEntity, rise: number, angle: number) {
@@ -109,8 +140,7 @@ function addGable(col: GeometryCollector, entity: RoofEntity, rise: number, angl
   }
   addRidge(col, w + 0.12, rise + 0.1, entity.finish)
   for (const sign of [1, -1]) {
-    col.addBox(w + 0.16, 0.12, 0.14, 0, -0.02, (sign * d) / 2, gutterMat)
-    col.addBox(w + 0.18, 0.018, 0.022, 0, 0.036, sign * (d / 2 + 0.074), lines)
+    addGutter(col,w,sign*d/2,sign)
     col.addBox(w + 0.12, 0.09, 0.06, 0, -0.1, (sign * d) / 2, fascia)
   }
 }
@@ -199,20 +229,46 @@ function addShed(col: GeometryCollector, entity: RoofEntity, rise: number) {
   const finish = finishMaterial(entity.finish)
   const lines = lineMaterial(entity.finish)
   col.addBox(w, 0.16, slopeLen, 0, rise / 2 + 0.05, 0, finish, 0, -angle)
-  const count = Math.max(4, Math.round(d / 0.6))
-  for (let i = 1; i < count; i++) {
-    const t = i / count
-    col.addBox(w - 0.08, 0.022, 0.055, 0, rise * t + 0.14, -d / 2 + d * t, lines, 0, -angle)
-  }
-  if (rise > 0) {
-    for (const sign of [-1, 1]) {
-      const x = sign * (w / 2 - 0.04)
-      addSurface(col, [new THREE.Vector3(x, 0, sign * d / 2), new THREE.Vector3(x, 0, -sign * d / 2),
-        new THREE.Vector3(x, rise, d / 2)], warmWall)
+  const seamY = rise/2 + 0.05 + 0.089*Math.cos(angle)
+  const seamZ = -0.089*Math.sin(angle)
+  if (entity.finish === 'charcoal' || entity.finish === 'copper') {
+    const count = Math.min(512,Math.ceil(w/0.56))
+    for (let i=1; i<count; i++) {
+      col.addBox(0.019,0.032,slopeLen-0.05,w*(i/count-0.5),seamY,seamZ,lines,0,-angle)
     }
-    col.addBox(w - 0.08, rise, 0.08, 0, rise / 2, d / 2 - 0.04, warmWall)
+  } else {
+    const rows = Math.max(2,Math.min(256,Math.ceil(slopeLen/0.36)))
+    for (let i=1; i<rows; i++) {
+      const t = i/rows-0.5
+      col.addBox(w-0.08,0.019,0.021,0,seamY+rise*t,seamZ+d*t,lines,0,-angle)
+    }
   }
-  col.addBox(w + 0.14, 0.12, 0.14, 0, -0.02, -d / 2, gutterMat)
+  for (const sign of [-1,1]) {
+    col.addBox(0.045,0.22,slopeLen+0.04,sign*w/2,rise/2+0.035,0,lines,0,-angle)
+  }
+  // The side closures sit on the walls, inset from the roof's verge.
+  // A solid soffit closes the sloped attic when viewed from inside.
+  const inset = Math.min(Math.max(0,entity.overhang),w/3,d/3)
+  const innerW = w-2*inset, innerD = d-2*inset
+  const thickness = Math.min(0.16,innerW/3,innerD/3)
+  col.addBox(w-0.02,0.045,d-0.02,0,-0.019,0,fascia)
+  if (rise > 0) {
+    const low = rise*inset/d, high = rise-low
+    const face = new THREE.Shape()
+    face.moveTo(-innerD/2,0)
+    face.lineTo(-innerD/2,high)
+    face.lineTo(innerD/2,low)
+    face.closePath()
+    for (const sign of [-1,1]) {
+      const side = new THREE.ExtrudeGeometry(face,{depth:thickness,bevelEnabled:false})
+      side.rotateY(Math.PI/2)
+      side.translate(sign*innerW/2-(sign>0 ? thickness : 0),0,0)
+      col.add(side,warmWall)
+    }
+    col.addBox(innerW-2*thickness,high,thickness,0,high/2,(innerD-thickness)/2,warmWall)
+    if (low>0) col.addBox(innerW-2*thickness,low,thickness,0,low/2,(thickness-innerD)/2,warmWall)
+  }
+  addGutter(col,w,-d/2,-1)
   col.addBox(w + 0.14, 0.12, 0.14, 0, rise - 0.02, d / 2, gutterMat)
 }
 

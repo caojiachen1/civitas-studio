@@ -11,6 +11,7 @@ uniform vec2 pixel;
 uniform float nearPlane;
 uniform float farPlane;
 uniform float span;
+uniform float fogScale;
 uniform float weight;
 uniform bool parallelView;
 uniform bool materialOnly;
@@ -81,7 +82,7 @@ void main() {
   }
   // Fade horizon edges into the same fog used on distant geometry.
   float distanceToEye = parallelView ? mix(nearPlane,farPlane,d) : nearPlane * farPlane / (farPlane - d * (farPlane-nearPlane));
-  if (!plan && !parallelView) ink *= 1.0 - smoothstep(90.0, 230.0, distanceToEye);
+  if (!plan && !parallelView) ink *= 1.0 - smoothstep(90.0, 230.0, distanceToEye / fogScale);
   // A subpixel joint may miss the resolved depth sample even though the
   // multisampled colour contains a dark line. Recover narrow valleys only.
   if (!materialOnly && smoothStrokes && !plan) {
@@ -143,8 +144,20 @@ void main() {
   }
   if (!plan && !graphite && !blueprint && !dark) base = mix(base, vec3(0.005), line*0.97);
   gl_FragColor = vec4(base, 1.0);
-  if (smoothStrokes) gl_FragColor = sRGBTransferOETF(gl_FragColor);
-  else gl_FragColor = linearToOutputTexel(gl_FragColor);
+  gl_FragColor = sRGBTransferOETF(gl_FragColor);
+}`
+
+// Reuse the FXAA neighbourhood to recover low-contrast detail without
+// amplifying high-contrast edges or introducing a second full-screen pass.
+const fxaaBody = FXAAShader.fragmentShader.replace(/void main\s*\(\)/, 'void fxaaMain()')
+const resolveShader = /* glsl */ `
+${fxaaBody}
+void main() {
+  fxaaMain();
+  LuminanceData l = SampleLuminanceNeighborhood(tDiffuse,resolution,vUv);
+  float gain = 0.24 * (1.0 - smoothstep(0.09,0.32,l.contrast));
+  float detail = l.m - 0.25*(l.n+l.s+l.e+l.w);
+  gl_FragColor.rgb = clamp(gl_FragColor.rgb + clamp(gain*detail,-0.018,0.018),0.0,1.0);
 }`
 
 export class Linework {
@@ -153,7 +166,7 @@ export class Linework {
   private size = new THREE.Vector2()
   private strokes?: THREE.WebGLRenderTarget
   private fxaa = new FullScreenQuad(new THREE.ShaderMaterial({
-    ...FXAAShader, uniforms: THREE.UniformsUtils.clone(FXAAShader.uniforms),
+    ...FXAAShader, fragmentShader: resolveShader, uniforms: THREE.UniformsUtils.clone(FXAAShader.uniforms),
     toneMapped: false, depthTest: false, depthWrite: false,
   }))
   private uniforms = {
@@ -165,7 +178,7 @@ export class Linework {
     blueprint: { value: false }, dark: { value: false },
     graphite: { value: false }, plan: { value: false },
     smoothStrokes: { value: false }, parallelView: { value: false },
-    span: { value: 0 }, weight: { value: 1 }, hidden: { value: false },
+    fogScale: {value: 1}, span: { value: 0 }, weight: { value: 1 }, hidden: { value: false },
   }
   private quad = new FullScreenQuad(new THREE.ShaderMaterial({
     uniforms: this.uniforms,
@@ -175,19 +188,16 @@ export class Linework {
   }))
 
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
-    style: VisualStyle | 'plan', weight: number, samples: number) {
+    style: VisualStyle | 'plan', weight: number, fine: boolean, fogScale = 1) {
     if (style !== 'plan' && !usesDepthPass(style)) {
       renderer.render(scene, camera)
       return
     }
     const { x: w, y: h } = renderer.getDrawingBufferSize(this.size)
     if (!w || !h) return
-    const count = Math.min(renderer.capabilities.maxSamples, samples)
-    const smoothStrokes = samples > 0
-    if (smoothStrokes) {
-      this.strokes ??= new THREE.WebGLRenderTarget(w, h, {depthBuffer:false})
-      this.strokes.setSize(w, h)
-    }
+    const count = Math.min(renderer.capabilities.maxSamples, 4)
+    this.strokes ??= new THREE.WebGLRenderTarget(w, h, {depthBuffer:false})
+    this.strokes.setSize(w, h)
     if (this.target?.samples !== count) {
       this.target?.dispose()
       this.target = new THREE.WebGLRenderTarget(w, h, {
@@ -205,8 +215,9 @@ export class Linework {
     u.nearPlane.value = camera.near
     u.farPlane.value = camera.far
     u.span.value = 2 / (h * camera.projectionMatrix.elements[5])
+    u.fogScale.value = fogScale
     u.weight.value = weight
-    u.smoothStrokes.value = smoothStrokes
+    u.smoothStrokes.value = fine
     u.materialOnly.value = style === 'studio' || style === 'clay'
     u.graphite.value = style === 'graphite'
     u.blueprint.value = style === 'blueprint'
@@ -221,18 +232,13 @@ export class Linework {
       renderer.setRenderTarget(target)
       renderer.render(scene, camera)
       renderer.info.autoReset = false
-      if (smoothStrokes && this.strokes) {
-        renderer.setRenderTarget(this.strokes)
-        this.quad.render(renderer)
-        const fxaa = this.fxaa.material as THREE.ShaderMaterial
-        fxaa.uniforms.tDiffuse.value = this.strokes.texture
-        fxaa.uniforms.resolution.value.copy(u.pixel.value)
-        renderer.setRenderTarget(dest)
-        this.fxaa.render(renderer)
-      } else {
-        renderer.setRenderTarget(dest)
-        this.quad.render(renderer)
-      }
+      renderer.setRenderTarget(this.strokes)
+      this.quad.render(renderer)
+      const fxaa = this.fxaa.material as THREE.ShaderMaterial
+      fxaa.uniforms.tDiffuse.value = this.strokes.texture
+      fxaa.uniforms.resolution.value.copy(u.pixel.value)
+      renderer.setRenderTarget(dest)
+      this.fxaa.render(renderer)
     } finally {
       scene.overrideMaterial = original
       renderer.info.autoReset = auto

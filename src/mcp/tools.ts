@@ -11,7 +11,9 @@ import { createSampleDocument, SAMPLE_VIEW } from '../editor/sample'
 import { getEditorScene } from '../editor/engineRef'
 import { useRuntime } from '../editor/runtime'
 import { auditAutomationIds } from '../ui/automation'
-import { isTauriHost } from '../editor/platform'
+import { bytesToBase64, isTauriHost } from '../editor/platform'
+import { lightNames, parseRenderOptions, pngSize } from '../editor/cycles'
+import { interiorViews } from '../editor/interiorViews'
 import {
   getProjectPayload,
   buildExportScene,
@@ -289,9 +291,8 @@ function asPointList(value: unknown): Vec2[] | null {
 }
 
 function asVec3(value: unknown): [number, number, number] | null {
-  if (!Array.isArray(value) || value.length < 3) return null
-  const vector = [Number(value[0]), Number(value[1]), Number(value[2])]
-  return vector.every((item) => Number.isFinite(item)) ? (vector as [number, number, number]) : null
+  if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) return null
+  return [value[0], value[1], value[2]]
 }
 
 function parseHoles(value: unknown): SlabHole[] | null {
@@ -649,7 +650,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'get_scene',
     title: '读取场景摘要',
     description:
-      'Return the current project summary: levels, counts, camera target, selected entity, detected rooms and optionally all entities. Read-only.',
+      'Return active-level interiorViews (entity IDs for get_screenshot) and project summary: levels, counts, camera target, selected entity, detected rooms and optionally all entities. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -759,11 +760,21 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'get_screenshot',
     title: '截取场景画面',
     description:
-      'Render a JPEG of the live viewport (or from a supplied eye/target/view) and return it as MCP image content plus base64 in the payload. Use clean=true to hide selection/gizmo overlays.',
+      'Capture a viewport JPEG/PNG or render an original-material PNG via local Blender (renderer=cycles). Use one temporary pose: interiorId from get_scene.interiorViews, eye/target, or orbit view. Returns the original camera after capture.',
     inputSchema: {
       type: 'object',
       properties: {
-        maxSize: { type: 'number', description: 'Longest edge in pixels, default 1280.' },
+        renderer: { type:'string', enum:['viewport','cycles'] },
+        interiorId: { type:'string', description:'Active-level furniture entity with an interior camera preset.' },
+        visualStyle: { type:'string', enum:Object.keys(VISUAL_STYLES), description:'Temporary 3D viewport style. Omit for Cycles.' },
+        lighting: { type:'string', enum:Object.keys(lightNames), description:'Cycles lighting preset.' },
+        samples: { type:'integer', minimum:1, maximum:512 },
+        device: { type:'string', enum:['auto','cpu'] },
+        exposure: { type:'number', minimum:-3, maximum:3 },
+        sunAzimuth: { type:'number', minimum:0, maximum:360, description:'Degrees clockwise from north (-Z).' },
+        sunElevation: { type:'number', minimum:1, maximum:90, description:'Degrees above horizon.' },
+        transparent: { type:'boolean', description:'Cycles RGBA, removing the sky and default ground only.' },
+        maxSize: { type:'integer', minimum:160, maximum:3840, description:'Longest edge. Viewport caps at 2560 (default 1280). Cycles defaults to 1920.' },
         clean: { type: 'boolean', description: 'Hide selection boxes, gizmos and ghost previews (default false).' },
         format: { type: 'string', enum: ['jpeg','png'], description: 'JPEG by default. PNG preserves fine drawing lines.' },
         view: {
@@ -1422,6 +1433,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
         isolateLevel: { type: 'boolean' },
         planMode: { type: 'boolean', description: 'Lock the top-down plan workspace on/off.' },
         planSite: { type: 'boolean', description: 'Show site paths, decking and outdoor components in plan.' },
+        sectionHeight: { type:['number','null'], exclusiveMinimum:0, description:'Horizontal cut in metres above active level. Null clears the cut.' },
         shadows: { type: 'boolean' },
         quality: { type: 'string', enum: ['auto', 'high', 'balanced', 'low'] },
         lineWeight: { type: 'number', enum: [0.7, 1, 1.65] },
@@ -1541,6 +1553,12 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           render: getEditorScene()?.getRenderDiagnostics() ?? null,
           view: getEditorScene()?.getView() ?? null,
           cameraEye: getEditorScene()?.getCameraPosition() ?? null,
+          interiorViews: state.doc.entityOrder.flatMap(id=>{
+            const entity = state.doc.entities[id]
+            if (entity.kind !== 'object' || entity.levelId !== state.doc.activeLevelId) return []
+            const preset = interiorViews.find(v=>v.model === entity.modelId)
+            return preset ? [{id, label:preset.label, modelId:entity.modelId}] : []
+          }),
           selection: selectedPayload(),
           entities,
           entityTotal: filtered.length,
@@ -1662,7 +1680,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           target,
           distance: eye ? distance : num(args.distance, current.distance, 0.12, 480),
           azimuth: eye ? azimuth : num(args.azimuth, current.azimuth, -Math.PI * 20, Math.PI * 20),
-          polar: eye ? polar : num(args.polar, current.polar, 0.02, Math.PI - 0.02),
+          polar: eye ? polar : num(args.polar, current.polar, bool(args.parallel, current.parallel ?? false) ? 0 : 0.02, Math.PI - 0.02),
           parallel: eye ? false : bool(args.parallel, current.parallel ?? false),
         }
         engine.setView(view)
@@ -1685,29 +1703,70 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
       }
       case 'get_screenshot': {
         const engine = getEditorScene()
+        if (!engine) return errorResult('场景尚未就绪。')
+        const cycles = args.renderer === 'cycles'
+        if (args.renderer !== undefined && !cycles && args.renderer !== 'viewport') return errorResult('未知 renderer。')
+        if (args.visualStyle !== undefined && (typeof args.visualStyle !== 'string' || !isVisualStyle(args.visualStyle))) return errorResult('未知 visualStyle。')
+        const visualStyle = typeof args.visualStyle === 'string' && isVisualStyle(args.visualStyle) ? args.visualStyle : undefined
+        if (cycles && (visualStyle || (args.format !== undefined && args.format !== 'png'))) return errorResult('Cycles 使用模型原材质并输出 PNG。')
+        if (cycles && (useEditor.getState().settings.planMode || useEditor.getState().settings.sectionHeight !== null)) {
+          return errorResult('请返回未剖切的三维视图再渲染。')
+        }
+        if ([args.interiorId,args.eye,args.view].filter(v=>v!==undefined).length>1) return errorResult('请选择一个机位参数：interiorId、eye 或 view。')
+        const interior = typeof args.interiorId === 'string' ? engine.interiorView(args.interiorId) : undefined
+        if (args.interiorId !== undefined && !interior) return errorResult('未找到此室内机位，请从 get_scene 的 interiorViews 选择当前楼层构件。')
+        if (!cycles && ['lighting','samples','device','exposure','sunAzimuth','sunElevation','transparent'].some(key => args[key] !== undefined)) {
+          return errorResult('光照、采样、曝光、计算设备和透明背景需要 renderer="cycles"。')
+        }
+        if (!cycles && args.format !== undefined && !['jpeg','png'].includes(str(args.format))) return errorResult('截图格式应为 jpeg 或 png。')
+        if (visualStyle && useEditor.getState().settings.planMode && !args.eye && !args.view) return errorResult('临时画面风格需要三维视图或指定机位。')
         const maxSize = Math.round(num(args.maxSize, 1280, 160, 2560))
         const view = args.view && typeof args.view === 'object' ? args.view as Args : null
         const eye = asVec3(args.eye)
         const target = asVec3(args.target)
+        if (args.eye !== undefined && !eye || args.target !== undefined && !target || args.view !== undefined && (!view || Array.isArray(view))) {
+          return errorResult('机位参数无效。')
+        }
+        if (target && !eye) return errorResult('target 需要与 eye 一起传入，环绕机位请使用 view.target。')
+        const current = engine.getView()
+        const focus = target ?? current.target
+        if (eye && eye.every((v,i)=>v===focus[i])) return errorResult('相机与目标点不能重合。')
+        if (view && ((view.target !== undefined && !asVec3(view.target)) ||
+            ['distance','azimuth','polar'].some(key => view[key] !== undefined && !Number.isFinite(view[key])) ||
+            (view.parallel !== undefined && typeof view.parallel !== 'boolean'))) return errorResult('环绕机位参数无效。')
         const customView = view
           ? {
-              target: asVec3(view.target) ?? engine?.getView().target ?? [0, 0.5, 0],
-              distance: num(view.distance, engine?.getView().distance ?? 30, 0.12, 480),
-              azimuth: num(view.azimuth, engine?.getView().azimuth ?? 0.4, -Math.PI * 20, Math.PI * 20),
-              polar: num(view.polar, engine?.getView().polar ?? 1, 0.02, Math.PI - 0.02),
+              target: asVec3(view.target) ?? current.target,
+              distance: num(view.distance, current.distance, 0.12, 480),
+              azimuth: num(view.azimuth, current.azimuth, -Math.PI * 20, Math.PI * 20),
+              polar: num(view.polar, current.polar, view.parallel === true ? 0 : 0.02, Math.PI - 0.02),
               parallel: bool(view.parallel),
             }
-          : null
-        if (!engine) return errorResult('场景尚未就绪。')
-        const shot = engine.capture({
-          ...(customView ? { view: customView } : {}),
-          ...(eye ? { eye, target: target ?? customView?.target ?? engine.getView().target } : {}),
+          : interior
+        const pose = {
+          view:customView, eye:eye ?? undefined, target:focus,
           fov: args.fov === undefined ? undefined : num(args.fov, 48, 24, 90),
-          maxSize,
+        }
+        if (cycles) {
+          const options = parseRenderOptions(args,Boolean(interior || (!eye && !customView && useRuntime.getState().interiorId)))
+          if (!isTauriHost()) return errorResult('Cycles 需要桌面版和本机 Blender。')
+          const start = performance.now()
+          const frame = engine.prepareRenderAt(options,pose)
+          const png = await invoke<ArrayBuffer>('cycles_render',frame.packet)
+          const size = pngSize(png)
+          const elapsedMs = Math.round(performance.now()-start)
+          return toolResult({
+            renderer:'cycles', options, elapsedMs, mime:'image/png', ...size,
+            images:[{label:'cycles-'+options.lighting,mime:'image/png',...size,eye:frame.eye,target:frame.target,data:bytesToBase64(new Uint8Array(png))}],
+          }, `Cycles · ${size.width} × ${size.height} · ${(elapsedMs/1000).toFixed(1)} s`)
+        }
+        const shot = engine.capture({
+          ...pose, visualStyle, maxSize,
           format: args.format === 'png' ? 'png' : 'jpeg',
           clean: bool(args.clean, false),
         })
         return toolResult({
+          renderer:'viewport',
           mime: shot.mime,
           width: shot.width,
           height: shot.height,
@@ -2376,6 +2435,12 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const patch: Record<string, unknown> = {}
         for (const key of ['gridSnap', 'showDimensions', 'joinWallEnds', 'angleSnap', 'showGrid', 'showRoofs', 'isolateLevel', 'planMode', 'planSite', 'shadows'] as const) {
           if (args[key] !== undefined) patch[key] = bool(args[key])
+        }
+        if (args.sectionHeight !== undefined) {
+          if (args.sectionHeight !== null && (typeof args.sectionHeight !== 'number' || !Number.isFinite(args.sectionHeight) || args.sectionHeight <= 0)) {
+            return errorResult('剖切高度应为正数，使用 null 关闭剖切。')
+          }
+          patch.sectionHeight = args.sectionHeight
         }
         if (args.gridStepMm !== undefined) {
           if (!GRID_STEPS_MM.some((step) => step === args.gridStepMm)) return errorResult('不支持的吸附步长。')

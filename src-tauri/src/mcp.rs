@@ -260,6 +260,11 @@ async fn dispatch(
     let id = format!("{now:x}-{seq:x}");
     let (tx, rx) = oneshot::channel();
     state.manager.pending.lock().await.insert(id.clone(), tx);
+    let seconds = if tool.as_deref() == Some("get_screenshot") && args["renderer"] == "cycles" {
+        1800
+    } else {
+        120
+    };
     let payload = json!({
         "id": id,
         "method": method,
@@ -270,12 +275,12 @@ async fn dispatch(
         state.manager.pending.lock().await.remove(&id);
         return Err(format!("无法把请求发送到编辑器：{error}"));
     }
-    match tokio::time::timeout(Duration::from_secs(120), rx).await {
+    match tokio::time::timeout(Duration::from_secs(seconds), rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("MCP 请求通道已关闭。".to_string()),
         Err(_) => {
             state.manager.pending.lock().await.remove(&id);
-            Err("工具执行超时（120 秒）。".to_string())
+            Err(format!("工具执行超时（{seconds} 秒）。"))
         }
     }
 }

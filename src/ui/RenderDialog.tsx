@@ -3,16 +3,15 @@ import { Aperture, Download, Maximize2, Minimize2, X } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getEditorScene } from '../editor/engineRef'
-import { renderSize, type RenderOptions } from '../editor/cycles'
+import { lightNames as lights, pngSize, presetSun, renderSize, renderSizes, sampleCounts, type RenderOptions } from '../editor/cycles'
 import { dataUrlToBytes, isTauriHost, sanitizeFileName, saveFileWithDialog } from '../editor/platform'
 import { VISUAL_STYLES } from '../editor/types'
 import { useEditor } from '../editor/store'
 import { useRuntime } from '../editor/runtime'
+import { NumberField } from './common'
 import './render.css'
 
-const lights = { interior: '室内柔光', day: '晴天日光', overcast: '阴天漫射', sunset: '日落暖光' }
 const stages: Record<string,string> = { START: '正在初始化设备', BUILD: '正在生成网格和材质', RENDER: '正在追踪光线与降噪', DONE: '正在读取图像' }
-const sizes = [960, 1440, 1920, 2560, 3840]
 const desktop = isTauriHost()
 
 interface Result {
@@ -20,6 +19,22 @@ interface Result {
   url: string
   summary: string
   name: string
+  transparent: boolean
+  options: RenderOptions
+}
+
+function lightingValues(options:RenderOptions) {
+  const preset = presetSun(options.lighting)
+  return {
+    sunAzimuth: options.sunAzimuth ?? preset.sunAzimuth,
+    sunElevation: options.sunElevation ?? preset.sunElevation,
+    transparent: !!options.transparent,
+  }
+}
+
+function sameRender(a:RenderOptions,b:RenderOptions) {
+  const x = {...a,...lightingValues(a)}, y = {...b,...lightingValues(b)}
+  return (Object.keys(x) as (keyof RenderOptions)[]).every(key=>x[key]===y[key])
 }
 
 export function RenderDialog() {
@@ -45,6 +60,12 @@ export function RenderDialog() {
   const name = useEditor(s=>s.doc.projectName)
   const blocked = settings.planMode || settings.sectionHeight !== null
   const showing = result && !compare ? result : undefined
+  const {sunAzimuth:azimuth,sunElevation:elevation} = lightingValues(options)
+  const modified = showing && !sameRender(showing.options,options)
+  function updateSun(key:'sunAzimuth'|'sunElevation',value:number) {
+    setManualLight(true)
+    setOptions(prev=>({...prev,[key]:Math.round(value*1000)/1000}))
+  }
 
   useEffect(()=>()=>{ if (result) URL.revokeObjectURL(result.url) },[result])
   // Starting or cancelling replaces the focused button. Keep shortcuts inside
@@ -113,11 +134,10 @@ export function RenderDialog() {
       setStage('正在启动 Blender')
       const png = await invoke<ArrayBuffer>('cycles_render',scene)
       const seconds = ((performance.now()-start)/1000).toFixed(1)
-      const header = new DataView(png)
-      const width = header.getUint32(16), height = header.getUint32(20)
+      const {width,height} = pngSize(png)
       const url = URL.createObjectURL(new Blob([png],{type:'image/png'}))
       const summary = [lights[options.lighting],width+' × '+height,options.samples+' 采样上限',seconds+' s'].join('   ·   ')
-      setResult({bytes:new Uint8Array(png),url,summary,name})
+      setResult({bytes:new Uint8Array(png),url,summary,name,transparent:!!options.transparent,options})
       setCompare(false)
     } catch (e) { setError(String(e)) }
     finally { unlisten?.(); setStage(''); setCancelling(false); setCanCancel(false) }
@@ -128,7 +148,7 @@ export function RenderDialog() {
     setSaving(true)
     setError('')
     try {
-      const filename = sanitizeFileName(showing?.name ?? name) + (showing ? '-Cycles' : '-视口') + '.png'
+      const filename = sanitizeFileName(showing?.name ?? name) + (showing ? (showing.transparent ? '-Cycles-RGBA' : '-Cycles') : '-视口') + '.png'
       const saved = await saveFileWithDialog(filename,showing?.bytes ?? dataUrlToBytes(preview),[{name:'PNG',extensions:['png']}],'image/png')
       if (saved) useRuntime.getState().toast('图像已保存','success')
     } catch (e) { setError(String(e)) }
@@ -145,6 +165,7 @@ export function RenderDialog() {
         e.stopPropagation()
         if (e.key === 'Escape') {
           e.preventDefault()
+          if (e.target instanceof HTMLInputElement && e.target.type==='text') return
           if (!busy && !saving) dialog.current?.close()
         }
       }} onCancel={e=>{if (busy || saving) e.preventDefault()}}>
@@ -161,7 +182,7 @@ export function RenderDialog() {
               {zoom ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}{zoom?'适应':'1 ∶ 1'}
             </button>
           </div>
-          <div className={'render-image'+(zoom ? ' native' : '')}>
+          <div className={'render-image'+(zoom ? ' native' : '')+(showing?.transparent ? ' alpha' : '')}>
             {preview && <img alt={showing ? 'Cycles 渲染结果' : '当前视角'} src={showing?.url ?? preview}/>}
           </div>
           <div className="render-caption" role="status">
@@ -173,22 +194,45 @@ export function RenderDialog() {
           <h3>光照与相机</h3>
           <fieldset disabled={busy || !available}>
             <label>环境光<select aria-label="环境光" value={options.lighting} onChange={e=>{
-              setManualLight(true); setOptions({...options,lighting:e.target.value as RenderOptions['lighting']})
+              setManualLight(true); setOptions({...options,lighting:e.target.value as RenderOptions['lighting'],sunAzimuth:undefined,sunElevation:undefined})
             }}>{Object.entries(lights).map(([key,title])=><option key={key} value={key}>{title}</option>)}</select></label>
-            <label>曝光 <output>{options.exposure.toFixed(2)} EV</output></label>
-            <input aria-label="曝光" type="range" min={-3} max={3} step={0.25} value={options.exposure} onChange={e=>setOptions({...options,exposure:Number(e.target.value)})}/>
+            <div className="sun-controls">
+              <svg viewBox="0 0 76 80" aria-hidden="true">
+                <circle cx="38" cy="42" r="25" fill="none" stroke="#666"/>
+                <path d="M38 17V67 M13 42H63" stroke="#555" strokeDasharray="2 3"/>
+                <g transform={`rotate(${azimuth} 38 42)`}>
+                  <path d="M38 42V17" stroke="#ccc" />
+                  <circle cx="38" cy="17" r="4" fill="currentColor"/>
+                </g>
+                <circle cx="38" cy="42" r="2" fill="#ddd"/>
+                <text x="38" y="10" textAnchor="middle" fill="currentColor" fontSize="10">N</text>
+              </svg>
+              <div>
+                <NumberField compact label="太阳方位" value={azimuth} min={0} max={360} suffix="°" onChange={v=>updateSun('sunAzimuth',v)}/>
+                <input id="sun-azimuth" aria-label="太阳方位滑块" type="range" step={0.1} min={0} max={360} value={azimuth} onChange={e=>updateSun('sunAzimuth',Number(e.target.value))}/>
+                <NumberField compact label="太阳高度" value={elevation} min={1} max={90} suffix="°" onChange={v=>updateSun('sunElevation',v)}/>
+                <input id="sun-elevation" aria-label="太阳高度滑块" type="range" step={0.1} min={1} max={90} value={elevation} onChange={e=>updateSun('sunElevation',Number(e.target.value))}/>
+              </div>
+            </div>
+            <div className="exposure-line">
+              <label htmlFor="render-exposure">曝光 <output>{options.exposure.toFixed(2)} EV</output></label>
+              <button type="button" onClick={()=>setOptions({...options,exposure:0,sunAzimuth:undefined,sunElevation:undefined})}>重置光照</button>
+            </div>
+            <input id="render-exposure" aria-label="曝光" type="range" min={-3} max={3} step={0.25} value={options.exposure} onChange={e=>setOptions({...options,exposure:Number(e.target.value)})}/>
             <h3>输出设置</h3>
             <label>分辨率<select aria-label="分辨率" value={options.longEdge} onChange={e=>setOptions({...options,longEdge:Number(e.target.value)})}>
-              {sizes.map(n=>{const size = renderSize(aspect,n); return <option key={n} value={n}>{size.width} × {size.height}</option>})}
+              {renderSizes.map(n=>{const size = renderSize(aspect,n); return <option key={n} value={n}>{size.width} × {size.height}</option>})}
             </select></label>
             <label>采样上限<select aria-label="采样上限" value={options.samples} onChange={e=>setOptions({...options,samples:Number(e.target.value)})}>
-              {[16,64,128,256,512].map(n=><option value={n} key={n}>{n} 次</option>)}
+              {sampleCounts.map(n=><option value={n} key={n}>{n} 次</option>)}
             </select></label>
             <label>计算设备<select aria-label="计算设备" value={options.device} onChange={e=>setOptions({...options,device:e.target.value as RenderOptions['device']})}>
               <option value="auto">优先 GPU</option><option value="cpu">CPU</option>
             </select></label>
+            <label className="render-alpha">透明背景 PNG<input type="checkbox" checked={!!options.transparent} onChange={e=>setOptions({...options,transparent:e.target.checked})}/></label>
           </fieldset>
-          <p>{desktop ? '保持当前构图，按模型原材质出图。启用自适应采样、降噪与 AgX 色彩管理。' : '网页版可保存视口图。请在桌面版中使用本机 Blender 渲染。'}</p>
+          {modified && !busy && <p role="status">设置已改动，重新渲染后生效。保存的是当前结果。</p>}
+          <p>{desktop ? (options.transparent ? '隐藏天空和默认地面，保留场地构件、环境照明与反射。' : '按原材质渲染，启用自适应采样、降噪和 AgX。太阳方位从正北顺时针计算。') : '网页版可保存视口图。请在桌面版中使用本机 Blender 渲染。'}</p>
           {engine && <small>{engine}</small>}
           {error && <p role="alert">{error}</p>}
           <div className="render-actions">

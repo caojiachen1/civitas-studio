@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { join, resolve } from 'node:path'
 
 const EXPLICIT_BASE = (process.env.CIVITAS_URL || '').replace(/\/+$/, '')
 const TOKEN = (process.env.CIVITAS_TOKEN || '').trim()
-const DEFAULT_BASE = EXPLICIT_BASE || 'http://127.0.0.1:8971'
 const PORT_SCAN = 24
 
 const rawArgs = process.argv.slice(2)
@@ -16,14 +16,19 @@ function usage() {
 Usage:
   node civitas.mjs status
   node civitas.mjs scene [--entities] [--limit 200] [--brief]
-  node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--query TEXT]
+  node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--level ID] [--query TEXT]
   node civitas.mjs tools
   node civitas.mjs call <tool> [json|@file] [--brief]
   node civitas.mjs batch <file.json>
   node civitas.mjs views [--id ID] [--x 0 --z 0] [--ring 8] [--views overview,top,north]
                          [--elevation 30] [--distance 30] [--max 900] [--current]
                          [--out shots]
-  node civitas.mjs shot [json|@file] [--out shots]
+  node civitas.mjs cameras
+  node civitas.mjs shot [json|@file] [--interior ID] [--style NAME] [--clean] [--png] [--max 1280] [--out shots]
+  node civitas.mjs styles [json|@file] [--interior ID] [--styles architectural,graphite,studio] [--max 1280] [--out shots]
+  node civitas.mjs render [json|@file] [--interior ID] [--light day|interior|sunset|overcast]
+                          [--azimuth 156] [--elevation 40] [--exposure 0] [--samples 64]
+                          [--max 1920] [--cpu] [--transparent] [--out shots]
   node civitas.mjs undo | redo | focus-all
 
 Environment:
@@ -31,24 +36,30 @@ Environment:
   CIVITAS_TOKEN   optional bearer token configured in the app MCP panel
 
 Notes:
-  - REST only; no MCP client required. Desktop app must be running.
-  - Image base64 is never printed: use "views"/"shot" to save JPEGs.
+  - Uses local HTTP for tools and schema discovery. Desktop app must be running.
+  - shot and styles use the viewport. styles saves clean PNGs of all nine styles by default.
+  - render requires the desktop Cycles integration and a local Blender installation.
+  - Use cameras to look up an active-level entity ID, or pass {"eye":[2,2,3],"target":[0,1,0]}.
+  - Azimuth is clockwise from north in degrees. Output defaults to ./civitas-shots.
 `)
 }
 
 function parseFlags(argv) {
-  const flags = {}
+  const flags = Object.create(null)
+  const switches = new Set(['brief','entities','current','noClean','png','cpu','transparent'])
   const positional = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg.startsWith('--')) {
       const key = arg.slice(2)
       const next = argv[i + 1]
-      if (next && !next.startsWith('--')) {
+      if (switches.has(key) || (key === 'clean' && !['true','false'].includes(next))) {
+        flags[key] = true
+      } else if (next && !next.startsWith('--')) {
         flags[key] = next
         i++
       } else {
-        flags[key] = true
+        throw new Error(`--${key} needs a value`)
       }
     } else {
       positional.push(arg)
@@ -67,16 +78,21 @@ let cachedBase = null
 
 async function apiBase() {
   if (cachedBase) return cachedBase
+  if (EXPLICIT_BASE && !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(EXPLICIT_BASE)) {
+    throw new Error('CIVITAS_URL must be http://127.0.0.1:PORT')
+  }
   const candidates = EXPLICIT_BASE
     ? [EXPLICIT_BASE]
     : Array.from({ length: PORT_SCAN }, (_, index) => `http://127.0.0.1:${8971 + index}`)
   for (const base of candidates) {
     try {
       const response = await fetch(`${base}/api`, {
-        headers: authHeaders(),
-        signal: AbortSignal.timeout(900),
+        redirect: 'error',
+        signal: AbortSignal.timeout(1500),
       })
-      if (response.ok || response.status === 401) {
+      const info = await response.json()
+      if ((response.ok && info.name === 'civitas-studio') ||
+          (response.status === 401 && info.error === 'invalid or missing MCP token')) {
         cachedBase = base
         return base
       }
@@ -85,36 +101,47 @@ async function apiBase() {
     }
   }
   throw new Error(
-    `Cannot reach the Civitas Studio MCP server on 127.0.0.1:8971-${8970 + PORT_SCAN}. ` +
+    `Cannot reach the Civitas Studio MCP server on ${EXPLICIT_BASE || '127.0.0.1:8971-8994'}. ` +
       'Start the desktop app (npm run tauri:dev or Civitas Studio.exe) and enable the MCP service, then retry.',
   )
 }
 
+// Use node:http to avoid the fetch header timeout on long Cycles jobs.
+// Requests never follow redirects and never leave loopback.
+async function send(path, payload, timeout = 130000) {
+  const base = await apiBase()
+  return new Promise((resolve, reject) => {
+    const req = request(base + path, {
+      method: payload === undefined ? 'GET' : 'POST',
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(timeout),
+    }, response => {
+      const chunks = []
+      response.on('error', reject)
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => {
+        const status = response.statusCode
+        if (status === 401) return reject(new Error('Unauthorized. Set CIVITAS_TOKEN from the desktop MCP panel.'))
+        let json
+        try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+        catch { return reject(new Error(`Non-JSON response (HTTP ${status})`)) }
+        if (status !== 200) return reject(new Error(json.error || `HTTP ${status}`))
+        resolve(json)
+      })
+    })
+    req.on('error', reject)
+    req.end(JSON.stringify(payload))
+  })
+}
+
 async function callTool(name, payload = {}) {
   if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Invalid tool name: ${name}`)
-  const base = await apiBase()
-  const response = await fetch(`${base}/api/tools/${name}`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(130000),
-  })
-  const text = await response.text()
-  let json
-  try {
-    json = JSON.parse(text)
-  } catch {
-    throw new Error(`Non-JSON response (${response.status}): ${text.slice(0, 300)}`)
-  }
-  if (response.status === 401) {
-    throw new Error('Unauthorized. Set CIVITAS_TOKEN to the bearer token shown in the app MCP panel.')
-  }
-  if (!response.ok) {
-    throw new Error(json.error || `HTTP ${response.status}`)
-  }
+  const cycles = name === 'get_screenshot' && payload.renderer === 'cycles'
+  const json = await send('/api/tools/' + name, payload, cycles ? 1810000 : 130000)
   if (json.ok === false) {
     throw new Error(json.error || json.summary || 'Tool failed')
   }
+  if (cycles && json.data?.renderer !== 'cycles') throw new Error('This desktop build did not render with Cycles. Update Civitas Studio.')
   return json
 }
 
@@ -123,8 +150,8 @@ function stripImageData(value) {
   if (!value || typeof value !== 'object') return value
   const result = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (key === 'data' && typeof entry === 'string' && entry.length > 800) {
-      result.bytes = Math.floor((entry.length * 3) / 4)
+    if (key === 'data' && typeof entry === 'string' && (value.mime || entry.length > 800)) {
+      result.bytes = Buffer.from(entry, 'base64').length
       result.omitted = 'base64'
       continue
     }
@@ -161,39 +188,47 @@ function parseJsonArgument(value) {
   if (!value) return {}
   if (value.startsWith('@')) {
     const path = value.slice(1)
-    return JSON.parse(readFileSync(resolve(path), 'utf8'))
+    return JSON.parse(readFileSync(resolve(path), 'utf8').replace(/^\uFEFF/, ''))
   }
   return JSON.parse(value)
 }
 
 function numberFlag(flags, key) {
   if (flags[key] === undefined) return undefined
+  if (typeof flags[key] !== 'string' || !flags[key].trim()) throw new Error(`--${key} must be a number`)
   const parsed = Number(flags[key])
   if (!Number.isFinite(parsed)) throw new Error(`--${key} must be a number`)
   return parsed
 }
 
-async function saveImages(payload, outDir) {
+function saveImages(payload, outDir, style) {
   const images = payload?.data?.images ?? payload?.images ?? []
   const directory = resolve(outDir || 'civitas-shots')
   if (!Array.isArray(images) || images.length === 0) {
-    return { directory, saved: [], count: 0 }
+    throw new Error('No images returned')
   }
   mkdirSync(directory, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
   const saved = []
   images.forEach((image, index) => {
-    if (!image?.data) return
+    if (!image?.data || !['image/jpeg','image/png'].includes(image.mime)) throw new Error('Invalid image response')
     const ext = image.mime === 'image/png' ? 'png' : 'jpg'
     const label = String(image.label || `image-${index + 1}`).replace(/[^a-z0-9_-]+/gi, '-')
-    const file = join(directory, `${stamp}-${String(index + 1).padStart(2, '0')}-${label}.${ext}`)
-    writeFileSync(file, Buffer.from(image.data, 'base64'))
+    const data = Buffer.from(image.data, 'base64')
+    if (!data.length) throw new Error('Empty image')
+    const stem = [stamp, style, String(index+1).padStart(2,'0'), label].filter(Boolean).join('-')
+    let file
+    for (let n = 0; ; n++) {
+      file = join(directory, stem + (n ? '-' + n : '') + '.' + ext)
+      try { writeFileSync(file, data, {flag:'wx'}); break }
+      catch (error) { if (error.code !== 'EEXIST') throw error }
+    }
     saved.push({
       file,
       label: image.label,
       width: image.width,
       height: image.height,
-      bytes: Math.floor((image.data.length * 3) / 4),
+      bytes: data.length, mime: image.mime, style,
       eye: image.eye,
       target: image.target,
     })
@@ -223,6 +258,12 @@ function buildViewArgs(flags) {
   return payload
 }
 
+async function listTools() {
+  const json = await send('/mcp', { jsonrpc:'2.0', id:1, method:'tools/list', params:{} })
+  if (!Array.isArray(json.result?.tools)) throw new Error(json.error?.message || 'No tools returned')
+  return json.result.tools
+}
+
 async function main() {
   if (!command || command === 'help' || command === '--help') {
     usage()
@@ -232,21 +273,13 @@ async function main() {
 
   if (command === 'status') {
     const base = await apiBase()
-    const response = await fetch(`${base}/api`, { headers: authHeaders() })
-    const json = await response.json()
-    console.log(JSON.stringify({ base, status: response.status, ...json }, null, 2))
+    const json = await send('/api')
+    console.log(JSON.stringify({ base, status: 200, ...json }, null, 2))
     return
   }
 
   if (command === 'tools') {
-    const base = await apiBase()
-    const response = await fetch(`${base}/mcp`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-    })
-    const json = await response.json()
-    const tools = json.result?.tools ?? []
+    const tools = await listTools()
     console.log(`${tools.length} tools`)
     console.log(tools.map((tool) => tool.name).join('\n'))
     return
@@ -263,17 +296,13 @@ async function main() {
   }
 
   if (command === 'find') {
-    const json = await callTool('get_scene', { includeEntities: true, entityLimit: 1000 })
-    const entities = json.data?.entities ?? []
-    const kind = typeof flags.kind === 'string' ? flags.kind : ''
-    const model = typeof flags.model === 'string' ? flags.model : ''
-    const query = typeof flags.query === 'string' ? flags.query.toLowerCase() : ''
-    const filtered = entities.filter((entity) => {
-      if (kind && entity.kind !== kind) return false
-      if (model && entity.modelId !== model) return false
-      if (query && !JSON.stringify(entity).toLowerCase().includes(query)) return false
-      return true
+    const json = await callTool('get_scene', {
+      includeEntities: true, entityLimit: 1000, kind: flags.kind, modelId: flags.model, levelId: flags.level,
     })
+    const entities = json.data?.entities ?? []
+    if (json.data?.entityTotal > entities.length) console.error(`Only the first ${entities.length} of ${json.data.entityTotal} entities searched. Narrow --kind, --model or --level.`)
+    const query = typeof flags.query === 'string' ? flags.query.toLowerCase() : ''
+    const filtered = entities.filter(entity => !query || JSON.stringify(entity).toLowerCase().includes(query))
     const limit = Math.max(1, Math.min(1000, numberFlag(flags, 'limit') ?? 200))
     console.log(
       JSON.stringify(
@@ -310,7 +339,7 @@ async function main() {
   if (command === 'batch') {
     const file = positional[0]
     if (!file) throw new Error('Usage: batch <file.json>')
-    const parsed = JSON.parse(readFileSync(resolve(file), 'utf8'))
+    const parsed = parseJsonArgument('@' + file)
     const payload = Array.isArray(parsed) ? { actions: parsed } : parsed
     if (!Array.isArray(payload.actions)) throw new Error('Batch file must be an array or {actions:[...],allowDestructive?}')
     const json = await callTool('apply_actions', payload)
@@ -318,50 +347,68 @@ async function main() {
     return
   }
 
-  if (command === 'views') {
-    const payload = buildViewArgs(flags)
-    const json = await callTool('capture_views', payload)
-    const saved = await saveImages(json, flags.out)
-    console.log(
-      JSON.stringify(
-        {
-          ok: json.ok,
-          summary: json.summary,
-          focus: json.data?.focus,
-          images: saved.saved,
-          directory: saved.directory,
-          scene: json.scene,
-        },
-        null,
-        2,
-      ),
-    )
+  if (command === 'cameras') {
+    const json = await callTool('get_scene')
+    const views = json.data?.interiorViews
+    if (!Array.isArray(views)) throw new Error('Interior camera discovery needs an updated desktop build.')
+    console.log(JSON.stringify(views, null, 2))
     return
   }
 
-  if (command === 'shot') {
-    const payload = parseJsonArgument(positional[0])
-    const captureKeys = ['views', 'ring', 'id', 'includeCurrent', 'x', 'y', 'z']
-    const tool =
-      flags.tool ||
-      (captureKeys.some((key) => payload[key] !== undefined) ? 'capture_views' : 'get_screenshot')
-    const json = await callTool(tool, payload)
-    const saved = await saveImages(json, flags.out)
-    console.log(
-      JSON.stringify(
-        {
-          ok: json.ok,
-          summary: json.summary,
-          tool,
-          focus: json.data?.focus,
-          images: saved.saved,
-          directory: saved.directory,
-          scene: json.scene,
-        },
-        null,
-        2,
-      ),
-    )
+  if (['shot','styles','render','views'].includes(command)) {
+    const payload = command === 'views' ? buildViewArgs(flags) : parseJsonArgument(positional[0])
+    if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new Error('Expected a JSON object')
+    if (positional.length > (command === 'views' ? 0 : 1)) throw new Error('Expected at most one pose argument')
+    const multiple = ['views','ring','id','includeCurrent','x','y','z'].some(key => payload[key] !== undefined)
+    const tool = flags.tool || (multiple ? 'capture_views' : 'get_screenshot')
+    if (!['capture_views','get_screenshot'].includes(tool)) throw new Error('Use shot only with screenshot tools')
+    if (command !== 'views') {
+      const valid = ['out','interior','max','clean','png',...(command === 'render'
+        ? ['light','azimuth','elevation','samples','exposure','cpu','transparent']
+        : command === 'styles' ? ['styles'] : ['style','tool'])]
+      for (const key of Object.keys(flags)) if (!valid.includes(key)) throw new Error(`Unknown ${command} flag --${key}`)
+      if (flags.interior) payload.interiorId = flags.interior
+      if (flags.style) payload.visualStyle = flags.style
+      if (flags.png) payload.format = 'png'
+      if (flags.clean !== undefined) payload.clean = flags.clean !== 'false'
+      if (flags.max !== undefined) payload.maxSize = numberFlag(flags,'max')
+    }
+    if (command === 'render') {
+      payload.renderer = 'cycles'
+      if (flags.light) payload.lighting = flags.light
+      if (flags.cpu) payload.device = 'cpu'
+      if (flags.transparent) payload.transparent = true
+      for (const [flag,key] of Object.entries({azimuth:'sunAzimuth',elevation:'sunElevation',samples:'samples',exposure:'exposure'})) {
+        if (flags[flag] !== undefined) payload[key] = numberFlag(flags, flag)
+      }
+    }
+    if (tool === 'capture_views' && (payload.interiorId || payload.visualStyle || payload.renderer || payload.format || command === 'styles')) {
+      throw new Error('Multi-angle views use viewport JPEG. For styles or Cycles use a single pose.')
+    }
+    let styles = [payload.visualStyle]
+    if (command === 'styles' || payload.visualStyle || payload.interiorId || payload.renderer === 'cycles') {
+      const spec = (await listTools()).find(t => t.name === 'get_screenshot')?.inputSchema?.properties
+      if (!Array.isArray(spec?.visualStyle?.enum) || !spec.renderer) throw new Error('Update the desktop build for camera, style and Cycles controls.')
+      if (command === 'styles') {
+        if (payload.renderer === 'cycles') throw new Error('styles uses the viewport only')
+        styles = flags.styles ? [...new Set(flags.styles.split(',').map(s => s.trim()))] : spec.visualStyle.enum
+        payload.format = 'png'
+        payload.clean = true
+      }
+      for (const style of styles) {
+        if (style !== undefined && !spec.visualStyle.enum.includes(style)) throw new Error('Unknown style: ' + style)
+      }
+    }
+    const images = []
+    let result
+    for (const style of styles) {
+      const json = await callTool(tool, { ...payload, visualStyle:style })
+      const saved = saveImages(json, flags.out, style)
+      images.push(...saved.saved)
+      const { focus, renderer, options, elapsedMs } = json.data
+      result = { ok:json.ok, summary:styles.length===1 ? json.summary : undefined, tool, renderer, options, elapsedMs, focus, directory:saved.directory, scene:json.scene }
+    }
+    console.log(JSON.stringify({...result, images}, null, 2))
     return
   }
 

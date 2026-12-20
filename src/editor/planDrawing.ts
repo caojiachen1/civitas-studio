@@ -249,6 +249,14 @@ export class PlanDrawing {
           if (op.style === 'sliding') {
             line(left, -thick / 5, left + span * 0.52, -thick / 5)
             line(left + span * 0.48, thick / 5, left + span, thick / 5)
+          } else if (op.style === 'garage') {
+            const rail = Math.min(span/8, Math.max(2, thick*0.32))
+            ctx.strokeRect(left,-thick/2,rail,thick)
+            ctx.strokeRect(left+span-rail,-thick/2,rail,thick)
+            ctx.save()
+            if (op.openAngle) ctx.setLineDash([5,3])
+            line(left+rail,0,left+span-rail,0)
+            ctx.restore()
           } else {
             line(left, 0, left + span, 0)
             if (op.type === 'window') {

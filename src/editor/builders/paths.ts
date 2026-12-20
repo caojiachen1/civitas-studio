@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { GeometryCollector, solidRibbonGeometry, stripGeometry } from '../collector'
 import { getPathBundle, type PathSample } from '../geom'
+import type { RoadLayout } from '../roadNetwork'
 import { getPlainMaterial, getSurfaceMaterial } from '../../models/kit'
 import type { PathEntity } from '../types'
 import {
@@ -500,7 +501,30 @@ function decimateSamples(samples: PathSample[], step: number): PathSample[] {
   return result
 }
 
-function addRoadside(col: GeometryCollector, entity: PathEntity, halfWidth: number) {
+function junctionPatchGeometry(center: [number,number], radius: number) {
+  const geo = new THREE.CircleGeometry(radius, 20)
+  geo.rotateX(-Math.PI / 2)
+  geo.translate(center[0], 0.056, center[1])
+  return geo
+}
+
+function junctionCurbGeometry(center: [number,number], radius: number, thickness = 0.16) {
+  const outer = new THREE.RingGeometry(radius, radius + thickness, 20)
+  outer.rotateX(-Math.PI / 2)
+  outer.translate(center[0], 0.062, center[1])
+  return outer
+}
+
+function addJunctionOverlay(col: GeometryCollector, layout: RoadLayout) {
+  for (const patch of layout.patches) {
+    let radius = 2.1
+    for (const arm of patch.arms) radius = Math.max(radius, arm.road.width / 2 + 1.2)
+    col.add(junctionPatchGeometry(patch.center, radius), asphalt)
+    if (patch.arms.some(arm => arm.road.sidewalk)) col.add(junctionCurbGeometry(patch.center, radius, 0.16), curbMat)
+  }
+}
+
+function addRoadside(col: GeometryCollector, entity: PathEntity, halfWidth: number, layout?: RoadLayout) {
   const { samples } = getPathBundle(entity)
   const sw = 1.4
   const sidewalkTop = 0.14
@@ -535,6 +559,7 @@ function addRoadside(col: GeometryCollector, entity: PathEntity, halfWidth: numb
   addCarriagewayMarkings(col, samples, spec, 0.052, detailMaterials)
   addRoadEdgeDetails(col, samples, spec, 0.052, detailMaterials)
   if (entity.sidewalk) addSidewalkDetails(col, samples, spec, halfWidth, sidewalkTop, detailMaterials)
+  if (layout?.patches.length) addJunctionOverlay(col, layout)
 }
 
 function addFootpath(col: GeometryCollector, entity: PathEntity) {
@@ -657,11 +682,17 @@ function addFence(col: GeometryCollector, entity: PathEntity) {
   }
 }
 
-export function buildPath(entity: PathEntity, elevation: number): THREE.Group {
+export interface PathBuildContext {
+  roads?: PathEntity[]
+  layouts?: Map<string, RoadLayout>
+  interactive?: boolean
+}
+
+export function buildPath(entity: PathEntity, elevation: number, context?: PathBuildContext): THREE.Group {
   const col = new GeometryCollector()
   const { samples } = getPathBundle(entity)
   if (entity.pathType === 'road') {
-    addRoadside(col, entity, entity.width / 2)
+    addRoadside(col, entity, entity.width / 2, context?.layouts?.get(entity.id))
   } else if (entity.pathType === 'footpath') {
     addFootpath(col, entity)
   } else if (entity.pathType === 'river') {

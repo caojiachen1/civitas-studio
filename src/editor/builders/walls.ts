@@ -46,34 +46,41 @@ function addWindowDetail(
   col.addBox(w, frame, depth, cx, op.sill + h - frame / 2, fz, frameMat)
   col.addBox(w, frame, depth, cx, op.sill + frame / 2, fz, frameMat)
   const glassH = h - frame * 2
-  const glassW = w - frame * 2
-  col.addBox(glassW, glassH, 0.028, cx, cy, 0, glassMat)
+  // Cut each pane at the jamb or mullion. The centre lines stay aligned
+  // with the plan symbol, including for unequal outer and inner clear widths.
   const paneCount = windowPaneCount(op.style)
-  for (let i = 1; i < paneCount; i++) {
-    const px = op.left + (w * i) / paneCount
-    col.addBox(0.04, glassH, depth - 0.02, px, cy, fz, frameMat)
-    for (const side of [-1,1]) {
-      col.addBox(0.052, glassH, 0.018, px, cy, side*0.032, doorMetal)
-      col.addBox(0.024, glassH, 0.009, px, cy, side*(depth/2-0.006), trimMat)
-    }
-  }
-  // Recess the glazing and stop it with a continuous bead on either face.
-  for (const side of [-1, 1]) {
-    const z = side * 0.026
-    for (const sign of [-1, 1]) {
-      col.addBox(0.014, glassH, 0.024, cx + sign * (glassW / 2 - 0.007), cy, z, doorMetal)
-      col.addBox(glassW, 0.014, 0.024, cx, cy + sign * (glassH / 2 - 0.007), z, doorMetal)
-    }
-    if (op.sill >= 0.054) col.addBox(w + 0.13, 0.012, 0.016, cx, op.sill - 0.048, side * (thickness / 2 + 0.062), metalMat)
-  }
-  // Recessed gaskets against the insulated glass and paired sill drains.
-  if (glassW > 0.16 && glassH > 0.08) {
+  const mullion = Math.min(0.04,w/paneCount*0.3)
+  for (let i=0; i<paneCount; i++) {
+    const left = op.left + w*i/paneCount + (i ? mullion/2 : frame)
+    const right = op.left + w*(i+1)/paneCount - (i+1<paneCount ? mullion/2 : frame)
+    const paneW = right-left, x = (left+right)/2
+    const bead = Math.min(0.014,paneW/5,glassH/5)
+    const seal = Math.min(0.005,bead/2)
+    col.addBox(paneW,glassH,0.028,x,cy,0,glassMat)
     for (const side of [-1,1]) {
       for (const sign of [-1,1]) {
-        col.addBox(0.005,glassH-0.028,0.006,cx+sign*(glassW/2-0.0165),cy,side*0.017,frameMat)
-        col.addBox(glassW-0.028,0.005,0.006,cx,cy+sign*(glassH/2-0.0165),side*0.017,frameMat)
-        col.addBox(0.032,0.006,0.005,cx+sign*glassW*0.38,op.sill+frame*0.4,side*(depth/2+0.002),metalMat)
+        col.addBox(bead,glassH,0.024,x+sign*(paneW-bead)/2,cy,side*0.026,doorMetal)
+        col.addBox(paneW-2*bead,bead,0.024,x,cy+sign*(glassH-bead)/2,side*0.026,doorMetal)
+        col.addBox(seal,glassH-2*bead,0.006,x+sign*((paneW-seal)/2-bead),cy,side*0.017,frameMat)
+        col.addBox(paneW-2*(bead+seal),seal,0.006,x,cy+sign*((glassH-seal)/2-bead),side*0.017,frameMat)
       }
+      if (paneW > 0.16) {
+        for (const sign of [-1,1]) {
+          col.addBox(0.032,0.006,0.005,x+sign*paneW*0.35,op.sill+frame*0.4,side*(depth/2+0.002),metalMat)
+        }
+      }
+    }
+    if (i>0) {
+      const px = op.left + w*i/paneCount
+      col.addBox(mullion,glassH,depth-0.02,px,cy,0,frameMat)
+      for (const side of [-1,1]) {
+        col.addBox(mullion*0.6,glassH,0.009,px,cy,side*(depth/2-0.006),trimMat)
+      }
+    }
+  }
+  if (op.sill >= 0.054) {
+    for (const side of [-1,1]) {
+      col.addBox(w+0.13,0.012,0.016,cx,op.sill-0.048,side*(thickness/2+0.062),metalMat)
     }
   }
   const sill = Math.min(0.045, op.sill)
@@ -181,16 +188,39 @@ function addSingleDoorLeaf(col: GeometryCollector, frame: HingeFrame, leafW: num
 }
 
 function addGlassDoorLeaf(col: GeometryCollector, frame: HingeFrame, leafW: number, leafH: number) {
-  const stile = 0.045
-  addLeafBox(col, frame, leafW, leafW, leafH, 0.03, leafH / 2, 0.006, glassMat)
-  for (const distance of [stile / 2, leafW - stile / 2, leafW / 2]) {
-    addHingedBox(col, frame, stile, leafH, 0.06, distance, leafH / 2, 0.028, doorMetal)
+  const stile = Math.min(0.056,leafW*0.18,leafH*0.16)
+  const rail = Math.min(0.095,leafH*0.18)
+  const clearW = leafW-2*stile, clearH = leafH-rail-stile
+  const mid = rail+clearH/2
+  // Separate the insulated pane, glazing beads and stile so there is no
+  // coplanar glass across the metal. Both pulls follow the moving leaf.
+  addLeafBox(col,frame,leafW,clearW,clearH,0.018,mid,0,glassMat)
+  for (const x of [stile/2,leafW-stile/2]) {
+    addHingedBox(col,frame,stile,leafH,0.052,x,leafH/2,0,doorMetal)
   }
-  addLeafBox(col, frame, leafW, leafW, 0.045, 0.06, leafH - 0.022, 0.028, doorMetal)
-  addLeafBox(col, frame, leafW, leafW, 0.05, 0.06, 0.025, 0.028, doorMetal)
-  addHingedBox(col, frame, 0.035, 0.09, 0.035, leafW - 0.14, 1.02, 0.08, metalMat)
-  addLeafBox(col, frame, leafW, leafW, 0.055, 0.06, leafH + 0.01, 0, metalMat)
-  addLeafBox(col, frame, leafW, leafW + 0.06, 0.028, 0.16, 0.014, 0, doorMetal)
+  addLeafBox(col,frame,leafW,clearW,stile,0.052,leafH-stile/2,0,doorMetal)
+  addLeafBox(col,frame,leafW,clearW,rail,0.052,rail/2,0,doorMetal)
+  const point = (x:number,y:number,z:number) => new THREE.Vector3(x*frame.direction,y,z)
+    .applyAxisAngle(new THREE.Vector3(0,1,0),frame.angle).add(new THREE.Vector3(frame.x,0,0))
+  const handleX = leafW-stile/2
+  const handleY = Math.min(1.08,leafH/2)
+  const handleSpan = Math.min(0.275,leafH*0.27)
+  for (const side of [-1,1]) {
+    const bead = Math.min(0.012,clearW/5)
+    for (const sign of [-1,1]) {
+      addHingedBox(col,frame,bead,clearH,0.012,leafW/2+sign*(clearW-bead)/2,mid,side*0.015,doorDark)
+      addLeafBox(col,frame,leafW,clearW-2*bead,bead,0.012,mid+sign*(clearH-bead)/2,side*0.015,doorDark)
+      const pinY = handleY+sign*handleSpan*0.79
+      const at = (z:number)=>point(handleX,pinY,z*side)
+      col.addCylinder(at(0.026),at(0.032),Math.min(stile*0.42,0.019),metalMat,24)
+      col.addCylinder(at(0.032),at(0.085),0.009,metalMat)
+    }
+    col.addCylinder(point(handleX,handleY-handleSpan,side*0.085),point(handleX,handleY+handleSpan,side*0.085),0.013,metalMat,32)
+  }
+  for (const t of [0.12,0.5,0.88]) {
+    const half = Math.min(0.05,leafH*0.06)
+    col.addCylinder(point(0,leafH*t-half,0),point(0,leafH*t+half,0),0.011,metalMat,24)
+  }
 }
 
 function addDoubleDoorLeaves(
@@ -212,13 +242,24 @@ function addSlidingPanel(
   h: number,
   handle: number,
 ) {
-  const stile = 0.045
-  col.addBox(w, h, 0.03, x, h / 2, z, glassMat)
-  col.addBox(stile, h, 0.06, x - w / 2 + stile / 2, h / 2, z + 0.014, doorMetal)
-  col.addBox(stile, h, 0.06, x + w / 2 - stile / 2, h / 2, z + 0.014, doorMetal)
-  col.addBox(w, 0.045, 0.06, x, h - 0.022, z + 0.014, doorMetal)
-  col.addBox(w, 0.05, 0.06, x, 0.025, z + 0.014, doorMetal)
-  if (handle) col.addBox(0.035, 0.22, 0.04, x + handle * (w / 2 - 0.09), Math.min(1.05, h / 2), z + 0.05, metalMat)
+  const stile = Math.min(0.035, w*0.23)
+  const clear = w - 2*stile
+  col.addBox(clear, h-0.095, 0.018, x, h/2+0.0025, z, glassMat)
+  for (const sign of [-1,1]) {
+    col.addBox(stile, h, 0.06, x+sign*(w-stile)/2, h/2, z, doorMetal)
+    for (const face of [-1,1]) {
+      col.addBox(0.008,h-0.095,0.014,x+sign*(clear-0.008)/2,h/2+0.0025,z+face*0.016,doorDark)
+      col.addBox(clear-0.016,0.008,0.014,x,h/2+0.0025+sign*(h-0.103)/2,z+face*0.016,doorDark)
+    }
+  }
+  col.addBox(clear, 0.045, 0.06, x, h-0.0225, z, doorMetal)
+  col.addBox(clear, 0.05, 0.06, x, 0.025, z, doorMetal)
+  if (handle) {
+    const px = x+handle*(w-stile)/2, mid = Math.min(1.05,h/2), span = Math.min(0.16,h/4)
+    const at = (y:number,d:number) => new THREE.Vector3(px,mid+y*span,z+d)
+    for (const end of [-0.78,0.78]) col.addCylinder(at(end,0.03),at(end,0.083),0.009,metalMat)
+    col.addCylinder(at(-1,0.083),at(1,0.083),0.0115,metalMat,28)
+  }
 }
 
 function addSlidingDoorLeaves(
@@ -232,23 +273,48 @@ function addSlidingDoorLeaves(
   // Open by stacking one sash in front of the other within the jambs.
   const side = openAngle < 0 ? 1 : -1
   const panelW = leafW / 2 + 0.016
-  const travel = (Math.abs(openAngle) / 135) * (leafW - panelW - 0.065)
+  const travel = (Math.abs(openAngle) / 135) * Math.max(0,leafW - panelW - 0.065)
   const offset = side * (leafW - panelW) / 2
-  const track = Math.min(0.038, thickness / 4)
-  addSlidingPanel(col, cx - offset, -track - 0.014, panelW, leafH, 0)
-  addSlidingPanel(col, cx + offset - side * travel, track - 0.014, panelW, leafH, side)
+  const track = THREE.MathUtils.clamp(thickness / 4, 0.032, 0.038)
+  addSlidingPanel(col, cx - offset, -track, panelW, leafH, 0)
+  addSlidingPanel(col, cx + offset - side * travel, track, panelW, leafH, side)
   for (const z of [-track, track]) {
     col.addBox(leafW + 0.02, 0.03, 0.055, cx, leafH + 0.015, z, doorMetal)
     col.addBox(leafW + 0.02, 0.012, 0.018, cx, 0.034, z, doorMetal)
   }
 }
 
-function addGarageLeaf(col: GeometryCollector, cx: number, leafW: number, leafH: number) {
-  col.addBox(leafW, leafH, 0.055, cx, leafH / 2, 0, garageMat)
-  for (let i = 1; i <= 4; i++) {
-    col.addBox(leafW - 0.1, 0.035, 0.012, cx, (leafH * i) / 5, 0.033, doorDark)
+function addGarageLeaf(col: GeometryCollector, cx: number, leafW: number, leafH: number, openAngle:number) {
+  // The opening value is shared with sliding leaves. As the shutter rolls
+  // into its head box, keep the slat pitch fixed and clip the last slat.
+  const rail = Math.min(0.045,leafW*0.1)
+  const innerW = leafW-2*rail
+  const bottom = 0.028
+  const drumH = Math.min(0.172,leafH*0.16)
+  const barH = Math.min(0.058,leafH*0.12)
+  const top = leafH - drumH
+  const rise = (top-barH-bottom)*Math.abs(openAngle)/135
+  const y = bottom+rise
+  const pitch = (top-barH-bottom)/Math.max(1,Math.round((top-barH-bottom)/0.082))
+  for (const side of [-1,1]) {
+    const edge = cx+side*(leafW-rail)/2
+    col.addBox(rail,top,0.085,edge,top/2,0,doorMetal)
+    for (const face of [-1,1]) {
+      col.addBox(rail*0.32,top,0.012,edge-side*rail*0.36,top/2,face*0.047,metalMat)
+    }
   }
-  col.addBox(leafW - 0.08, 0.06, 0.07, cx, leafH - 0.04, 0.02, metalMat)
+  col.addBox(leafW,drumH,0.16,cx,top+drumH/2,0,doorDark)
+  col.addBox(innerW,barH,0.066,cx,y+barH/2,0,doorMetal)
+  col.addBox(innerW,0.008,0.043,cx,y+0.004,0,baseMat)
+  for (let i=0; i<512; i++) {
+    const lo = y+barH+i*pitch
+    const h = Math.min(top-lo,pitch)
+    if (h < 0.0001) break
+    const gap = Math.min(h*0.4,0.004)
+    col.addBox(innerW,h-gap,0.034,cx,lo+(h-gap)/2,0,garageMat)
+    col.addBox(innerW,gap,0.023,cx,lo+h-gap/2,0,doorDark)
+    if (h>0.025) col.addBox(innerW,0.009,0.04,cx,lo+0.012,0,garageMat)
+  }
 }
 
 function addDoorDetail(col: GeometryCollector, op: SortedOpening, thickness: number) {
@@ -265,7 +331,7 @@ function addDoorDetail(col: GeometryCollector, op: SortedOpening, thickness: num
   const openAngle = THREE.MathUtils.clamp(op.openAngle ?? 0, -135, 135)
 
   if (op.style === 'garage') {
-    addGarageLeaf(col, cx, leafW, leafH)
+    addGarageLeaf(col, cx, leafW, leafH, openAngle)
   } else if (op.style === 'sliding') {
     addSlidingDoorLeaves(col, cx, leafW, leafH, thickness, openAngle)
   } else if (op.style === 'double') {

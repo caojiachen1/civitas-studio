@@ -41,7 +41,8 @@ scene.render.resolution_x = data['width']
 scene.render.resolution_y = data['height']
 scene.render.resolution_percentage = 100
 scene.render.image_settings.file_format = 'PNG'
-scene.render.image_settings.color_mode = 'RGB'
+scene.render.film_transparent = bool(options.get('transparent', False))
+scene.render.image_settings.color_mode = 'RGBA' if scene.render.film_transparent else 'RGB'
 scene.render.image_settings.color_depth = '8'
 scene.render.filepath = str(folder / 'image.png')
 scene.render.use_persistent_data = False
@@ -215,7 +216,7 @@ def material(spec):
             wire(bump.outputs[0], sockets['Normal'])
     # Anisotropic grain, mineral veins and microrelief in local metres.
     scales = {1:(2,60,60), 2:(60,2,60), 3:(60,60,2), 4:(1.3,0.7,1.05),
-              5:(460,340,460), 6:(110,110,110), 7:(14,460,80), 8:(25,25,25), 9:(0.45,0.45,0.45), 10:(3,1,12)}
+              5:(460,340,460), 6:(110,110,110), 7:(14,460,80), 8:(25,25,25), 9:(0.8,0.8,0.8), 10:(3,1,12)}
     if kind in scales:
         mapping = nodes.new('ShaderNodeVectorMath')
         mapping.operation = 'MULTIPLY'
@@ -236,7 +237,7 @@ def material(spec):
             for t,v in [(0.392,0.86),(0.421,0.70),(0.432,0.47),(0.442,0.78),(0.469,0.94)]:
                 stops.new(t).color = (v,v,v,1)
         else:
-            contrast = {5:0.23, 6:0.23, 7:0.09, 9:0.25}.get(kind, 0.51)
+            contrast = {5:0.23, 6:0.23, 7:0.09, 9:0.18}.get(kind, 0.51)
             stops[0].position, stops[1].position = 0.29,0.71
             stops[0].color = (1-contrast,)*3+(1,)
             stops[1].color = (1+contrast*0.75,)*3+(1,)
@@ -297,7 +298,29 @@ for item in data['instances']:
     link(item['name'], meshes[item['mesh']], world(item['matrix']))
 if data['ground']:
     bpy.ops.mesh.primitive_plane_add(size=2000, location=(0,0,-0.015))
-    bpy.context.object.data.materials.append(material(dict(rgb=[0.21,0.26,0.15],finish=9,rough=0.96,metal=0)))
+    ground = material(dict(rgb=[0.18,0.234,0.125],finish=9,rough=0.96,metal=0))
+    bpy.context.object.data.materials.append(ground)
+    if not cam['parallel']:
+        # Fade the infinite receiver at grazing angles into the lit horizon.
+        # Limit this to primary rays to preserve indirect bounce and reflections.
+        tree = ground.node_tree
+        nodes, wire = tree.nodes, tree.links.new
+        fade = nodes.new('ShaderNodeMapRange')
+        fade.interpolation_type = 'SMOOTHERSTEP'
+        # Keep terrain near the focus even for high aerial and city views.
+        distance = cam.get('distance', 4)
+        fade.inputs['From Min'].default_value = max(50, 1.8*distance)
+        fade.inputs['From Max'].default_value = max(235, 3.5*distance)
+        wire(nodes.new('ShaderNodeCameraData').outputs['View Distance'], fade.inputs['Value'])
+        primary = nodes.new('ShaderNodeMath')
+        primary.operation = 'MULTIPLY'
+        wire(fade.outputs[0], primary.inputs[0])
+        wire(nodes.new('ShaderNodeLightPath').outputs['Is Camera Ray'], primary.inputs[1])
+        mix = nodes.new('ShaderNodeMixShader')
+        wire(primary.outputs[0], mix.inputs[0])
+        wire(nodes.get('Principled BSDF').outputs[0], mix.inputs[1])
+        wire(nodes.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
+        wire(mix.outputs[0], nodes.get('Material Output').inputs[0])
 
 # A sky gradient and a separate sun keep the key direction predictable. The
 # interior softbox follows the camera to act like a large bounce card.
@@ -326,7 +349,11 @@ key.energy = {'interior':5.4,'sunset':3.4,'overcast':0.65,'day':3.6}[mode]
 key.angle = math.radians(24 if mode == 'overcast' else 1.35)
 key.color = (1,0.5,0.24) if sunset else (1,0.88,0.74)
 sun = link('Sun',key)
-sun.rotation_euler = Vector((0.65,0.37,-0.17) if sunset else (-0.32,0.72,-0.65)).to_track_quat('-Z','Y').to_euler()
+# Model north (-Z) maps to Blender +Y. Sun lamps aim along local -Z.
+azimuth = math.radians(options.get('sunAzimuth', 240 if sunset else 156))
+altitude = math.radians(options.get('sunElevation', 13 if sunset else 40))
+to_sun = Vector((math.sin(azimuth)*math.cos(altitude), math.cos(azimuth)*math.cos(altitude), math.sin(altitude)))
+sun.rotation_euler = (-to_sun).to_track_quat('-Z','Y').to_euler()
 if interior:
     fill = bpy.data.lights.new('Softbox','AREA')
     fill.shape = 'RECTANGLE'

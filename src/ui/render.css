@@ -15,20 +15,34 @@
 .render-image { background: #121212; display: flex; overflow: auto; }
 .render-image img { display: block; width: 100%; height: 100%; object-fit: contain; margin: auto; }
 .render-image.native img { width: auto; height: auto; flex: none; }
+.render-image.alpha {
+  background: repeating-conic-gradient(#212121 0 25%, #343434 0 50%) 0 0 / 20px 20px;
+}
+.sun-controls { display: grid; grid-template-columns: 76px 1fr; gap: 12px; align-items: center; padding: 6px 0; }
+.sun-controls svg { width: 76px; color: var(--text); }
+.render-controls .sun-controls label { margin: 1px 0; flex-direction: row; gap: 4px; }
+.sun-controls .field-label { white-space: nowrap; font-size: 12px; color: var(--muted); }
+.sun-controls .field-input-wrap { width: 79px; min-width: 0; }
+.sun-controls .field-input-wrap input { text-align: right; font-variant-numeric: tabular-nums; }
+.exposure-line { display: flex; align-items: center; gap: 10px; }
+.exposure-line label { flex: 1; }
+.render-controls .exposure-line button { color: var(--muted-2); font-size: 12px; padding: 0 6px; height: 25px; }
+.render-controls output { font-variant-numeric: tabular-nums; color: var(--text); }
+.render-controls .render-alpha input { width: 14px; height: 14px; accent-color: white; }
 .render-toolbar, .render-caption { padding: 0 12px; font-size: 12px; }
 .render-caption { font-variant-numeric: tabular-nums; }
 .render-caption progress { margin-left: auto; height: 5px; accent-color: white; }
 .render-controls { padding: 18px; border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: auto; }
-.render-controls fieldset { margin: 0; border: 0; padding: 0; }
+.render-controls fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .render-controls fieldset:disabled { opacity: 0.62; }
 .render-controls h3 { margin: 0 0 13px; font-size: 13px; }
 .render-controls fieldset h3 { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-soft); }
 .render-controls label { justify-content: space-between; margin: 10px 0; font-size: 12px; color: var(--muted); }
 .render-controls select { width: 142px; height: 31px; color: var(--text); padding: 0 7px; background: var(--field); border: 1px solid var(--border); }
-.render-controls input { width: 100%; height: 12px; margin: 0; accent-color: white; }
+.render-controls input[type=range] { width: 100%; height: 12px; margin: 0; accent-color: white; }
 .render-controls p { margin: 8px 0; line-height: 1.8; overflow-wrap: anywhere; }
 .render-controls p[role=alert] { color: white; }
-.render-actions { display: grid; gap: 8px; padding-top: 18px; margin-top: auto; }
+.render-actions { display: grid; gap: 8px; padding: 12px 0; margin-top: auto; position: sticky; bottom: -18px; background: var(--bg); border-top: 1px solid var(--border-soft); }
 .render-actions button { height: 36px; border-color: var(--border); }
 .render-actions button.start:enabled { background: var(--text); color: var(--field); }
 .render-dialog .render-actions button.start:enabled:hover { background: #ccc; }

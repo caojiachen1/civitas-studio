@@ -110,7 +110,12 @@ node scripts/civitas.mjs scene --brief
 node scripts/civitas.mjs find --kind building
 node scripts/civitas.mjs call build_room '{"roomType":"bedroom","width":6,"depth":5,"furnish":true}'
 node scripts/civitas.mjs views --ring 6 --max 900 --out shots/room
+node scripts/civitas.mjs cameras
+node scripts/civitas.mjs styles --styles architectural,graphite,studio --out shots/styles
+node scripts/civitas.mjs render --light day --max 960 --samples 16 --out shots/proof
 ```
+
+The extended `get_screenshot` supports temporary poses, viewport styles and desktop Blender Cycles rendering. Run `cameras` to verify support, since older builds also expose 58 tools. Cycles requires a local Blender installation and an uncut 3D view.
 
 ## Editing the skill
 

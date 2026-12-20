@@ -136,7 +136,7 @@ node scripts/civitas.mjs call place_skyline '{"count":6}'
 The point of the vision API is to close the loop, not just screenshot once.
 
 1. Capture a baseline: `views --ring 8 --max 900 --out shots/before`.
-2. Inspect the JPEG paths printed by the script (read them with an image viewer/vision model).
+2. Inspect the saved JPEG or PNG files reported by the CLI at an appropriate zoom.
 3. Fix with `update_entity`, `add_opening`, `set_settings`, etc.
 4. Capture the same angles: `views --ring 8 --max 900 --out shots/after`.
 5. Read back `get_scene` counts / `get_entity` to confirm geometry.
@@ -233,13 +233,44 @@ Image tools return native `image` content blocks plus a text copy with base64 re
 
 ---
 
+## Repeatable drawings and Cycles
+
+From the skill folder, inspect the active project before requesting a render. These commands use the current pose for drawings. Running `styles` without a list saves all nine presets. Keep the view and window size stable during a comparison.
+
+```bash
+node scripts/civitas.mjs scene
+node scripts/civitas.mjs cameras
+node scripts/civitas.mjs styles --styles architectural,graphite,hiddenLine,studio --out shots/comparison
+node scripts/civitas.mjs shot --clean --png --style blueprint --out shots/lines
+```
+
+The following example uses a kitchen island. Replace `sample-island` with an entity ID actually returned by `cameras`. An empty list means no matching furniture on this level. Use a custom pose instead, without opening a different project.
+
+```bash
+node scripts/civitas.mjs shot --interior sample-island --style studio --png --clean --out shots/proof
+node scripts/civitas.mjs render --interior sample-island --light interior --max 960 --samples 16 --out shots/proof
+node scripts/civitas.mjs render --interior sample-island --light interior --max 2560 --samples 128 --exposure 0.25 --out shots/final
+```
+
+To compare daylight with low evening sun, save a file named `pose.json` with the desired framing, for example `{"eye":[12,6,17],"target":[0,1,0],"fov":48}`. Use the same file for each image. For a parallel camera use `{"view":{"target":[0,1,0],"distance":32,"parallel":true,"azimuth":0.785398,"polar":0.955317}}`.
+
+```bash
+node scripts/civitas.mjs shot @pose.json --clean --png --out shots/proof
+node scripts/civitas.mjs render @pose.json --light day --azimuth 131 --elevation 36 --out shots/day
+node scripts/civitas.mjs render @pose.json --light sunset --azimuth 245 --elevation 12 --out shots/evening
+node scripts/civitas.mjs render @pose.json --light overcast --transparent --out shots/cutout
+node scripts/civitas.mjs scene
+```
+
+Check actual PNG dimensions and edges, especially glass and plants. Compare `data.view`, `data.cameraEye`, selection, settings and dirty state before and after. Transparent output retains modeled roads, slabs, paths and water. The rendered environment still lights the scene. Confirm `renderer` is `cycles` and inspect the result before describing it as final. To use a custom Blender path, set `CIVITAS_BLENDER` in the desktop app's environment and relaunch when the user's project is safe.
+
 ## 9. Troubleshooting
 
 | Symptom | Cause / fix |
 | --- | --- |
 | `Cannot reach ... 127.0.0.1:8971-8994` | App not running, or MCP service stopped. Start the desktop app, open the plug panel, start MCP. |
 | `Unauthorized` / 401 | Set `CIVITAS_TOKEN` to the token from the MCP panel. |
-| Request times out | Single call exceeded 120 s. Split large batches/city sizes. |
+| Request times out | Allow up to 1800 s for Cycles or 120 s for ordinary calls. Try a lower sample count or smaller batch. |
 | `未找到 wallId 对应的墙体` in `apply_actions` | The wall is not in the same plan or lacks an explicit `id`. Add `"id"` to the `add_wall` action and reference it. |
 | `请先退出建筑内部编辑` | Call `exit_building` before city/building operations. |
 | `附近没有足够的空地` | Move the camera or pass `centerX/centerZ`; clear space with `delete_entities`/`clear_level`. |
@@ -257,3 +288,11 @@ Image tools return native `image` content blocks plus a text copy with base64 re
 - Destructive tools: `clear_level`, `new_project`, `open_project`; `apply_actions` containing `clear_level` requires `allowDestructive:true`.
 - All edits are undoable except `new_project`/`open_project`; when unsure, save first.
 - Do not write arbitrary code through the API — there is no code-evaluation endpoint.
+
+## Relational snapping, fused roads and performance QA
+
+For precision drafting, leave snapping enabled and use Shift only for a deliberate free placement. The viewport combines grid snapping with nearby wall and road endpoints, midpoints, same-axis alignment, parallel and perpendicular directions, and nearby segment lengths. Segment lengths also expose common fractions including 1/2, 1/3, 2/3, 1/4 and 3/4. The hint beside the cursor reports the chosen relation.
+
+Roads on the same level are analysed when the document changes. Intersections and endpoint contacts produce one shared junction patch on the owning road. This patch covers the carriageway center and curb ring, which prevents two independent road ribbons from leaving a visible overlap at a crossroad. Check straight four-way, T-shaped, angled and unequal-width roads before adding detailed street furniture.
+
+For a performance check, create or open a dense scene, call get_scene with render diagnostics, then orbit and pan while watching FPS, draw calls and triangles. During motion, distant building shells can switch to a cached silhouette proxy and shadow updates are throttled. Captures, selected buildings and idle refinement restore the full shell. Interactive architectural and graphite views keep FXAA and MSAA enabled. If a scene remains below the target frame rate, first lower shadow quality or hide distant site detail. Do not disable anti-aliasing as a performance workaround.

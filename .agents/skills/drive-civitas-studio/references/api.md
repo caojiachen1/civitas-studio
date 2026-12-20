@@ -28,7 +28,7 @@ Every result has:
 }
 ```
 
-Units are metres. Ground plane is X/Z, +Y is up. Rotations are radians unless the field ends in `Deg`.
+Units are metres. Ground plane is X/Z, +Y is up. Object and orbit rotations use radians unless the field ends in `Deg`. Opening angles, roof pitch, field of view and solar angles use degrees.
 Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 
 ---
@@ -38,6 +38,7 @@ Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 ### `get_scene`
 `{ includeEntities?: boolean, entityLimit?: 1..1000, levelId?, kind?, modelId? }`
 Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
+Read `data.interiorViews[]` for `{id,label,modelId}` camera presets on the active level. Each id is a placed entity. This list is independent of entity filters. `data.entityTotal` counts matches before truncation.
 Entity entries: id, kind, levelId, geometry fields, model name; slabs include `holeCount`.
 
 ### `get_entity`
@@ -65,8 +66,8 @@ Returns the currently selected entity and its editable fields.
 Select by id, by nearest model id around `x/z`, or clear with `clear:true`. Returns `data.selection`.
 
 ### `set_camera`
-`{ target?:[x,y,z], distance?, azimuth?, polar?, eye?:[x,y,z], top?:boolean, focusId?:string }`
-Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true` enters the near top-down view. `focusId` frames one entity.
+`{ target?:[x,y,z], distance?, azimuth?, polar?, parallel?:boolean, eye?:[x,y,z], top?:boolean, focusId?:string }`
+Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true` uses an orthographic top view. Use `parallel:true` for orthographic or `false` for perspective. Orbit azimuth and polar are radians. `focusId` frames one entity.
 
 ### `focus_selection`
 `{}` — frame the selected entity.
@@ -78,10 +79,26 @@ Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true`
 `{}` — frame the whole scene.
 
 ### `get_screenshot`
-`{ maxSize?, clean?, view?:{target?,distance?,azimuth?,polar?}, eye?:[x,y,z], target?:[x,y,z], fov? }`
-Returns `data.images[]` with `{ label, mime, width, height, data(base64), eye?, target? }`.
-`clean:true` hides selection boxes, gizmos, ghosts and the plan grid. `fov` 24..90.
-MCP `tools/call` converts these to native `image` content blocks and strips base64 from the text copy.
+
+Returns `data.renderer` and `data.images[]` with `{label,mime,width,height,data(base64),eye,target}`. MCP converts the images to native content blocks. REST includes base64. The CLI saves the files and reports actual sizes.
+
+Choose one temporary pose or omit for the current camera. The editor restores the camera immediately after taking the snapshot.
+
+- `interiorId` from `get_scene.data.interiorViews` in 3D. The preset follows object position, rotation, scale and elevation.
+- `eye:[x,y,z]` in metres with optional `target:[x,y,z]` (defaults to current target). Use distinct points.
+- `view:{target?,distance?,azimuth?,polar?,parallel?}` for an orbit, in radians. Use `parallel:true,polar:0,azimuth:0` for north-up. Optional top-level `fov` is vertical degrees, 24–90.
+
+Viewport (default `renderer:"viewport"`) accepts `format:"jpeg"|"png"`, `maxSize` (160–2560, default 1280), `clean:true` to hide grid, selection and gizmos, and a temporary 3D `visualStyle` from the nine modes under `set_settings`. Viewport images can be smaller than the requested limit. Capture the current plan without a style override.
+
+Cycles (`renderer:"cycles"`) uses a desktop Blender installation and the original model materials. Omit `visualStyle`. Output is PNG. Requires `planMode:false`, `sectionHeight:null`. The response includes `data.options` and `data.elapsedMs`. One render can run at a time.
+
+| Cycles field | Values |
+| --- | --- |
+| `lighting` | `day` (default), `interior` (default for a preset interior), `sunset`, `overcast` |
+| `maxSize`, `samples` | Integer long edge 160–3840 (1920), sample limit 1–512 (64) |
+| `sunAzimuth`, `sunElevation` | Clockwise degrees from north −Z, 0–360, and degrees above horizon 1–90. Defaults 156/40, sunset 240/13 |
+| `device`, `exposure` | `auto` (GPU preferred) or `cpu`, −3 to +3 EV (0) |
+| `transparent` | Boolean, default false. RGBA hides sky and default ground, retaining modeled site geometry, lighting and reflections |
 
 ### `capture_views`
 Multi-angle visual inspection.
@@ -121,13 +138,13 @@ Draw one validated wall segment. Validate overlaps/water. For multi-wall work pr
 ### `add_opening`
 `{ wallId, openingType:"door"|"window", style?, offset?, width?, height?, sill?, openAngle?, hinge? }`
 Cut a door/window into an existing wall. `offset` metres from wall point A; default centres it.
-Door styles: `single`, `double`, `sliding`, `glass`, `garage`.
+Door styles: `single`, `double`, `sliding`, `glass`, `garage`. Hinged leaves use `openAngle` in degrees (−135 to 135). Sliding and garage leaves use its absolute value divided by 135 as travel. The sign selects sliding direction. A garage shutter rises vertically.
 Window styles: `standard`, `wide`, `picture`, `slim`, `small`.
 Open angle -135..135 (0 closed); hinge `left`/`right`.
 
 ### `add_slab`
 `{ x, z, width?, depth?, rot?, rotDeg?, thickness?, style?, levelId?, holes?:[{x,z,w,d,rot?}] }`
-Rectangular slab/deck. Slab styles: `wood`, `oak`, `concrete`, `tile`, `stone`, `deck`.
+Rectangular slab/deck. Slab styles: `wood`, `oak`, `concrete`, `tile`, `stone`, `slate`, `deck`.
 `holes` are **world-space** rectangular voids cut through the slab (real geometry, not a decal); each hole must fit inside the slab.
 
 ### `cut_floor_opening`
@@ -139,8 +156,8 @@ Cut a real rectangular opening in the slab above the active level (or `fromLevel
 Furnish an existing closed room (selected room or nearest to camera).
 
 ### `place_model`
-`{ modelId, x?, z?, rot?, scale?, scaleY? }`
-Place any catalog or imported custom model. `scaleY` stretches height only (e.g. stair/elevator models to the storey height) without changing footprint. Omit x/z to let the app find a legal spot (indoor items go to a room, vehicles to roads, boats to water).
+`{ modelId, x?, z?, rot?, scale?, scaleY?, offsetY? }`
+Place a catalog or imported custom model. `offsetY` is in metres relative to the level. Supply both coordinates for an elevated object. `scaleY` stretches height only (e.g. stair/elevator models to the storey height) without changing footprint. Omit x/z to let the app find a legal spot (indoor items go to a room, vehicles to roads, boats to water).
 
 ### `draw_path`
 `{ pathType:"road"|"river"|"bridge"|"footpath"|"fence", points?:[[x,z],...], width?, closed?, sidewalk?, lanes?:2|4, bridgeHeight?, railings?, length?, curve?, centerX?, centerZ? }`
@@ -169,7 +186,7 @@ Convenience edits for the selection. For full Inspector-level control use `updat
 `{ id, ...fields }` — full kind-aware editing with validation:
 - wall: `a`, `b`, `height`, `thickness`, `color`, `levelId`
 - opening: `style`, `offset`, `width`, `height`, `sill`, `openAngle`, `hinge`
-- object: `x`, `z`, `rot`/`rotDeg`, `scale`, `scaleY`, `levelId`
+- object: `x`, `z`, `offsetY`, `rot`/`rotDeg`, `scale`, `scaleX`, `scaleY`, `scaleZ`, `levelId`
 - slab: `x`, `z`, `width`/`w`, `depth`/`d`, `rot`/`rotDeg`, `thickness`, `style`, `holes`, `levelId`
 - roof: `x`, `z`, `width`/`w`, `depth`/`d`, `rot`/`rotDeg`, `style`, `finish`, `pitch`, `eaveY`, `overhang`, `levelId`
 - path: `points`, `width`, `style`, `sidewalk`, `lanes`, `bridgeHeight`, `railings`, `closed`, `levelId`
@@ -294,7 +311,12 @@ Imports GLB/glTF/OBJ/STL from an absolute path, registers a custom asset, option
 ## Settings
 
 ### `set_settings`
-`{ gridSnap?, angleSnap?, showGrid?, showRoofs?, isolateLevel?, planMode?, shadows?, quality?:"auto"|"high"|"balanced"|"low", visualStyle?:"mono"|"daylight"|"sunset"|"blueprint" }`
+`{ gridSnap?, gridStepMm?, lengthUnit?, showDimensions?, joinWallEnds?, angleSnap?, showGrid?, showRoofs?, isolateLevel?, planMode?, planSite?, sectionHeight?, shadows?, quality?, visualStyle?, lineWeight? }`
+
+- `visualStyle` accepts `architectural`, `studio`, `daylight`, `sunset`, `clay`, `graphite`, `hiddenLine`, `blueprint`, `mono`.
+- `quality` accepts `auto`, `high`, `balanced`, `low`. `lineWeight` accepts 0.7, 1, 1.65.
+- Display `lengthUnit` is `mm` or `m`. Geometry arguments remain in metres. `gridStepMm` accepts 1, 5, 10, 25, 50, 100, 250, 500, 1000. `joinWallEnds` also affects `update_entity`.
+- `planMode` locks the plan workspace. `planSite` includes outdoor objects. A positive `sectionHeight` cuts above the active level in metres. Send null to remove the cut.
 
 ### `set_quality`
 `{ quality }` — shorthand.
@@ -306,9 +328,9 @@ Imports GLB/glTF/OBJ/STL from an absolute path, registers a custom asset, option
 
 ## Practical limits
 
-- MCP HTTP timeout: 120 s per call.
+- MCP HTTP timeout: 120 s per call, 1800 s for Cycles.
 - `apply_actions`: 24 actions, ~600 created entities per plan.
 - `get_scene` entity list: max 1000 (default 300).
-- Screenshot `maxSize`: 160..2560 in the API; default 1280 (`capture_views` 1024).
+- Viewport `maxSize` is capped at 2560 (`capture_views` defaults to 1024). Cycles supports 3840, with a 384 MiB scene snapshot limit.
 - Imported models are stored inside the project document, so large GLBs inflate `.civitas` files.
 - The server binds 127.0.0.1 only. If the port is busy, startup tries 8971..8994; the MCP panel shows the actual port.

@@ -6,6 +6,53 @@ export interface RenderOptions {
   exposure: number
   lighting: 'day' | 'sunset' | 'interior' | 'overcast'
   device: 'auto' | 'cpu'
+  sunAzimuth?: number
+  sunElevation?: number
+  transparent?: boolean
+}
+
+export const lightNames = { interior: '室内柔光', day: '晴天日光', overcast: '阴天漫射', sunset: '日落暖光' } as const
+export const renderSizes = [960, 1440, 1920, 2560, 3840]
+export const sampleCounts = [16, 64, 128, 256, 512]
+
+// World azimuth is clockwise from north (-Z). Elevation is above the horizon.
+export function presetSun(mode: RenderOptions['lighting']) {
+  return mode === 'sunset' ? {sunAzimuth:240, sunElevation:13} : {sunAzimuth:156, sunElevation:40}
+}
+
+export function parseRenderOptions(args: Record<string,unknown>, inside = false): RenderOptions {
+  function scalar(key:string, fallback:number, min:number, max:number) {
+    const value = args[key]
+    if (value === undefined) return fallback
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new Error(`${key} 应在 ${min} 到 ${max} 之间。`)
+    }
+    return value
+  }
+  const lighting = args.lighting === undefined ? (inside ? 'interior' : 'day') : args.lighting
+  if (typeof lighting !== 'string' || !Object.hasOwn(lightNames,lighting)) throw new Error('未知 lighting。')
+  const mode = lighting as RenderOptions['lighting']
+  const preset = presetSun(mode)
+  const device = args.device === undefined ? 'auto' : args.device
+  if (device !== 'auto' && device !== 'cpu') throw new Error('device 应为 auto 或 cpu。')
+  if (args.transparent !== undefined && typeof args.transparent !== 'boolean') throw new Error('transparent 应为布尔值。')
+  const longEdge = scalar('maxSize',1920,160,3840)
+  const samples = scalar('samples',64,1,512)
+  if (!Number.isInteger(longEdge) || !Number.isInteger(samples)) throw new Error('maxSize 和 samples 必须是整数。')
+  return {
+    longEdge, samples, lighting:mode, device, transparent:args.transparent === true,
+    exposure:scalar('exposure',0,-3,3),
+    sunAzimuth:scalar('sunAzimuth',preset.sunAzimuth,0,360),
+    sunElevation:scalar('sunElevation',preset.sunElevation,1,90),
+  }
+}
+
+export function pngSize(png:ArrayBuffer) {
+  const header = new DataView(png)
+  if (png.byteLength < 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(12) !== 0x49484452) {
+    throw new Error('未能读取渲染 PNG。')
+  }
+  return {width:header.getUint32(16),height:header.getUint32(20)}
 }
 
 export function renderSize(aspect: number, longEdge: number) {
@@ -177,7 +224,7 @@ export function cyclesPacket(camera: THREE.PerspectiveCamera | THREE.Orthographi
   }
   if (!instances.length) throw new Error('当前视图没有可渲染的模型。')
   const header = new TextEncoder().encode(JSON.stringify({
-    version:1, ...size, options, ground, meshes, instances,
+    version:1, ...size, options, ground:ground && !options.transparent, meshes, instances,
     camera:{matrix:camera.matrixWorld.toArray(), distance:target ? camera.position.distanceTo(target) : 4, span:2/projection[0], parallel:camera instanceof THREE.OrthographicCamera, near:camera.near, far:camera.far},
   }))
   checkSize(4+header.length+length)

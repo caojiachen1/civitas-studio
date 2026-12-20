@@ -30,7 +30,8 @@ const { planCorners } = await load('editor/planSize')
 const { objectSize } = await load('editor/objectSize')
 const { onWorktop, checkObjectPlacement, objectOBB } = await load('editor/validation')
 const { CATALOG_MODELS, MODEL_MAP, getModel, getModelFootprints } = await load('models/registry')
-const { cyclesPacket, renderSize } = await load('editor/cycles')
+const { setEditorScene } = await load('editor/engineRef')
+const { cyclesPacket, renderSize, parseRenderOptions, pngSize } = await load('editor/cycles')
 const { easedBox } = await load('models/profiles')
 const { DOOR_STYLES, WINDOW_STYLES, ROOF_STYLES, VISUAL_STYLES, hasLinework, usesDepthPass, windowPaneCount } = await load('editor/types')
 const { buildModelTemplate, createModelObject, disposeModelCache } = await load('models/kit')
@@ -39,6 +40,9 @@ const { wallJoints, squareEnds } = await load('editor/wallJoints')
 const { wallSection, SectionCaps } = await load('editor/section')
 const { buildWall } = await load('editor/builders/walls')
 const { buildExportScene } = await load('editor/fileIO')
+const { snapLength, snapFractions, relationalWallPoint, relationalRectCorner } = await load('editor/relationalSnap')
+const { roadNetwork } = await load('editor/roadNetwork')
+const { buildPath } = await load('editor/builders/paths')
 
 const get = useEditor.getState
 const initial = get()
@@ -118,6 +122,48 @@ test('constrained diagonal preserves exact length independently of grid endpoint
   const { point } = draftPoint(b, a, get().settings, false)
   near(dist2(a, point), 4.32)
   near(wallAngle(a, point), 45)
+})
+
+test('relational snapping preserves equal lengths, fractions, axes and rectangles', () => {
+  near(snapLength(5.98, [6], 0.05).value, 6)
+  assert.ok(snapFractions([6]).includes(3))
+  const entities = [
+    wall('ref', [0,0], [6,0]),
+    wall('vertical', [10,0], [10,4]),
+  ]
+  const equal = relationalWallPoint([5.98,0.3], [0,0], entities, levelId, 0.12)
+  assert.equal(equal?.label, '相同长度并行')
+  assert.deepEqual(equal?.point, [6,0])
+  const axis = relationalWallPoint([0.03,2.2], undefined, entities, levelId, 0.05)
+  assert.equal(axis?.label, '同 X 轴对齐')
+  const rect = relationalRectCorner([0,0], [2.98,1.98], entities, levelId, 0.08)
+  assert.deepEqual(rect?.point, [3,2])
+})
+
+test('roads create one fused junction patch and do not duplicate the node', () => {
+  const roads = [
+    { id:'road-a', kind:'path', levelId, pathType:'road', points:[[-10,0],[10,0]], width:6, style:'urban', sidewalk:true, lanes:2, bridgeHeight:0, railings:false },
+    { id:'road-b', kind:'path', levelId, pathType:'road', points:[[0,-10],[0,10]], width:4, style:'urban', sidewalk:true, lanes:2, bridgeHeight:0, railings:false },
+  ]
+  const layouts = roadNetwork(roads)
+  const patched = [...layouts.values()].filter(l => l.patches.length)
+  assert.equal(patched.length, 1)
+  assert.equal(patched[0].patches.length, 1)
+  const group = buildPath(roads[0], 0, { roads, layouts })
+  assert.ok(group.children.length >= 3)
+  group.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
+})
+
+test('T and angled road contacts share one layout without duplicate patches', () => {
+  const roads = [
+    { id:'main', kind:'path', levelId, pathType:'road', points:[[-12,0],[12,0]], width:8, style:'urban', sidewalk:true, lanes:4, bridgeHeight:0, railings:false },
+    { id:'tee', kind:'path', levelId, pathType:'road', points:[[0,0],[0,10]], width:3, style:'urban', sidewalk:false, lanes:1, bridgeHeight:0, railings:false },
+    { id:'angle', kind:'path', levelId, pathType:'road', points:[[0,0],[8,8]], width:4, style:'urban', sidewalk:true, lanes:2, bridgeHeight:0, railings:false },
+  ]
+  const layouts = roadNetwork(roads)
+  const owners = [...layouts.values()].filter(layout => layout.patches.length)
+  assert.equal(owners.length, 1)
+  assert.equal(owners[0].patches[0].arms.length, 4)
 })
 
 test('room faces exclude exterior, preserve shared walls, and split crossing partitions', () => {
@@ -803,6 +849,96 @@ test('Cycles preserves camera framing, visibility, materials and instanced world
   assert.equal(second.meshes[0].index[1],36*4)
   assert.throws(()=>cyclesPacket(ortho,[],false,options),/没有可渲染/)
   assert.deepEqual(renderSize(1,3840),{width:3840,height:3840})
+})
+
+test('Cycles validates light, sample and resolution controls and exports an alpha receiver', () => {
+  assert.deepEqual(parseRenderOptions({ lighting: 'sunset', maxSize: 3840, samples: 512, exposure: -1.25, sunAzimuth: 245, sunElevation: 12, transparent: true }), {
+    longEdge: 3840, samples: 512, exposure: -1.25, lighting: 'sunset', device: 'auto',
+    sunAzimuth: 245, sunElevation: 12, transparent: true,
+  })
+  assert.equal(parseRenderOptions({}, true).lighting, 'interior')
+  assert.equal(parseRenderOptions({lighting:'sunset'}).sunElevation,13)
+  for (const args of [{maxSize:159},{maxSize:3841},{samples:1.5},{samples:513},{device:'gpu'},
+    {lighting:'studio'},{transparent:'yes'},{exposure:-3.1},{sunElevation:0},{sunAzimuth:361}]) {
+    assert.throws(() => parseRenderOptions(args))
+  }
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial())
+  for (const transparent of [true,false]) {
+    const camera = new THREE.OrthographicCamera(-1,1,1,-1)
+    const config = parseRenderOptions({transparent,sunAzimuth:284,sunElevation:18})
+    const packet = decodePacket(cyclesPacket(camera,[mesh],true,config))
+    assert.equal(packet.ground,!transparent)
+    assert.deepEqual(packet.options,config)
+    assert.equal(packet.instances.length,1)
+  }
+  mesh.geometry.dispose()
+  mesh.material.dispose()
+  const png = Uint8Array.from([
+    0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a, 0,0,0,13, 0x49,0x48,0x44,0x52,
+    0,0,0,160, 0,0,0,90,
+  ]).buffer
+  assert.deepEqual(pngSize(png), { width: 160, height: 90 })
+  assert.throws(()=>pngSize(png.slice(0,16)))
+})
+
+test('active level camera discovery and section height updates are independent of entity filters', async () => {
+  get().loadDocument(createSampleDocument())
+  const result = await runMcpTool('get_scene',{includeEntities:true, kind:'wall', entityLimit:1})
+  assert.equal(result.data.entities.length,1)
+  assert.equal(result.data.interiorViews.length,4)
+  assert.ok(result.data.interiorViews.find(v=>v.id==='sample-island' && v.modelId==='kitchen-island'))
+  for (const value of [0,-1,Infinity,'5']) {
+    assert.equal((await runMcpTool('set_settings',{sectionHeight:value,visualStyle:'studio'})).ok,false)
+    assert.equal(get().settings.sectionHeight,null)
+  }
+  for (const sectionHeight of [1.215,null]) {
+    assert.ok((await runMcpTool('set_settings',{sectionHeight})).ok)
+    assert.equal(get().settings.sectionHeight,sectionHeight)
+  }
+})
+
+test('screenshot schema and dispatcher validate temporary poses and keep the original settings', async () => {
+  const props = MCP_TOOLS.find(tool => tool.name === 'get_screenshot').inputSchema.properties
+  assert.deepEqual(props.renderer.enum, ['viewport','cycles'])
+  assert.deepEqual(props.visualStyle.enum, Object.keys(VISUAL_STYLES))
+  assert.deepEqual(props.format.enum, ['jpeg','png'])
+  const settings = get().settings
+  const view = {target:[0,1,0],distance:10,azimuth:1,polar:1.3}
+  let calls = 0
+  setEditorScene({
+    getView:()=>view, interiorView:id=>id==='chair' ? view : undefined,
+    capture:args=>{
+      calls++
+      assert.equal(args.visualStyle,'blueprint')
+      assert.deepEqual(args.view,view)
+      return {width:240,height:160,mime:'image/png',base64:'example',target:view.target,eye:[1,2,3]}
+    },
+  })
+  try {
+    const shot = args=>runMcpTool('get_screenshot',args)
+    for (const args of [{renderer:'other'},{lighting:'day'},{interiorId:'missing'},{eye:[0,1,0]},
+      {eye:[1,1,1],view},{target:[0,1,0]},{view:{target:[0,null,2]}},{view:{distance:'bad'}},
+      {renderer:'cycles',visualStyle:'daylight'},{renderer:'cycles',format:'jpeg'}]) {
+      assert.equal((await shot(args)).ok,false)
+    }
+    const result = await shot({interiorId:'chair',visualStyle:'blueprint',format:'png',clean:true})
+    assert.equal(result.data.renderer,'viewport')
+    assert.equal(calls,1)
+    assert.equal(get().settings,settings)
+  } finally { setEditorScene(null) }
+})
+
+test('garage shutter clears the lower part of the opening first and keeps both guides fixed', () => {
+  for (const angle of [0,67.5,135,-135]) {
+    const group = buildWall(box[0],[{...door,style:'garage',offset:3,width:3.2,height:2.35,openAngle:angle}],0)
+    group.updateMatrixWorld(true)
+    const hit = (x,y)=>new THREE.Raycaster(new THREE.Vector3(x,y,1),new THREE.Vector3(0,0,-1)).intersectObject(group,true).length>0
+    assert.equal(hit(3,0.75),angle===0)
+    assert.equal(hit(3,1.65),Math.abs(angle)<135)
+    assert.ok(hit(1.48,1) && hit(4.52,1))
+    assert.ok(hit(3,2.18))
+    group.traverse(node=>node.geometry?.dispose())
+  }
 })
 
 test('drawing styles expose line weights and use the depth pass',()=>{

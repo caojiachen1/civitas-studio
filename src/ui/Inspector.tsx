@@ -242,7 +242,13 @@ function OpeningFields({
       {opening.type === 'door' && (
         <Section title="开启状态">
           {opening.style === 'garage' ? (
-            <p className="micro-hint">车库门为卷帘样式，暂不支持开启角度。</p>
+            <>
+              <Slider label="卷帘开启" value={Math.abs(opening.openAngle ?? 0)}
+                min={0} max={135} step={1} onBegin={begin}
+                onChange={(openAngle) => update({ openAngle },false)}
+                display={Math.round(Math.abs(opening.openAngle ?? 0)*100/135)+'%'} />
+              <p className="micro-hint">卷帘向上收起，两侧导轨和顶部卷箱保留。</p>
+            </>
           ) : (
             <>
               {!['double', 'sliding'].includes(opening.style) && (
