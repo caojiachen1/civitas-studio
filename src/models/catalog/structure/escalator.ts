@@ -1,104 +1,80 @@
 import { C, box, cyl, defineModel, prism } from '../../kit'
-import type { Part, Vec2 } from '../../../editor/types'
+import type { Part, Vec2, Vec3 } from '../../../editor/types'
 
-/*
- * 自动扶梯：30° 倾角，提升 4.0m，水平投影 6.93m，上下端各 0.34m 盖板，总深 7.6m。
- * 20 级梯级，水平节距 0.4·cos30°，每级含踏板、踢板与铜防滑条；梯级按斜面依次抬升。
- * 两侧斜桁架、上下端支撑柱、玻璃栏板（平行四边形 prism，垂直面）+ 黑色扶手带。
- * 扶手带顶 4.63m。
- */
-const ANG = Math.PI / 6
+// A self-supporting truss spans the two slab edges. Free-standing columns
+// below the incline would run through the escalator on the floor underneath.
 const RISE = 4
-const STEPS = 20
-const PITCH = 0.4 * Math.cos(ANG)
-const Z_LOW = 3.46
+const STEPS = 23
 const STEP_RISE = RISE / STEPS
-const LINE = (z: number) => (Z_LOW - z) * Math.tan(ANG)
+const PITCH = .4 * Math.cos(Math.PI / 6)
+const START = STEPS * PITCH / 2
+const END = START + .42
+const LANDING = END - START
+const OPENING_START = .75
+const ANG = Math.atan2(RISE, 2 * START)
+const LENGTH = Math.hypot(2 * START, RISE)
+const HAND = .94
 const parts: Part[] = []
+const walk: Vec3[] = [[0,0,END+.45],[0,0,END-LANDING/2]]
 
-// 梯级：踏板 + 踢板 + 防滑条
 for (let i = 0; i < STEPS; i++) {
-  const front = Z_LOW - i * PITCH
+  const front = START - i * PITCH
   const top = STEP_RISE * (i + 1)
   const z = front - PITCH / 2
-  parts.push(box(1.0, 0.05, PITCH, 0, top - 0.025, z, C.steel, { mat: 'metal' }))
-  parts.push(box(1.0, STEP_RISE, 0.025, 0, top - STEP_RISE / 2, front - 0.0125, C.graphite, { mat: 'metal' }))
-  parts.push(box(0.96, 0.008, 0.03, 0, top + 0.004, front - 0.016, C.brass, { mat: 'metal' }))
-}
-
-// 梯级带底衬（沿斜面旋转的钢板）
-parts.push(box(0.98, 0.06, 6.0, 0, 1.92, 0, C.graphite, { mat: 'metal', rot: [ANG, 0, 0] }))
-
-// 下端起步段三角裙板，填实第一批梯级下方的空隙
-const footPts: Vec2[] = [
-  [-Z_LOW, 0],
-  [-(Z_LOW - 0.56), 0],
-  [-(Z_LOW - 0.56), 0.56 * Math.tan(ANG)],
-]
-for (const side of [-1, 1]) {
-  parts.push(prism(footPts, 0.02, side * 0.58, 0, 0, C.graphite, { mat: 'metal', rot: [0, Math.PI / 2, 0] }))
-}
-
-// 两侧斜桁架
-const TRUSS_Z0 = 2.9
-const TRUSS_Z1 = -2.9
-const TRUSS_LEN = (TRUSS_Z0 - TRUSS_Z1) / Math.cos(ANG)
-for (const side of [-1, 1]) {
-  parts.push(box(0.1, 0.16, TRUSS_LEN, side * 0.55, 1.848, (TRUSS_Z0 + TRUSS_Z1) / 2, C.blackMetal, {
-    mat: 'metal',
-    rot: [ANG, 0, 0],
-  }))
-}
-
-// 桁架下弦横向支撑与落地柱
-for (const z of [2.6, -2.6]) {
-  const top = 1.848 + (0 - z) * Math.tan(ANG) - 0.092
-  for (const x of [-0.5, 0.5]) {
-    parts.push(box(0.08, top, 0.08, x, top / 2, z, C.blackMetal, { mat: 'metal' }))
-    parts.push(box(0.18, 0.025, 0.18, x, 0.0125, z, C.graphite, { mat: 'metal' }))
+  walk.push([0,top,z])
+  // Adjacent moving steps overlap by 10 mm so the static proxy has no
+  // numerical support gaps at tread-to-tread edges.
+  parts.push(box(1,.05,PITCH+.01,0,top-.025,z,C.steel,{mat:'metal'}))
+  parts.push(box(1,STEP_RISE-.05,.025,0,top-(STEP_RISE+.05)/2,front-.0125,C.graphite,{mat:'metal'}))
+  parts.push(box(.98,.004,.025,0,top+.002,front-.013,C.brass,{mat:'metal'}))
+  for (let rib=-16;rib<=16;rib++) {
+    parts.push(box(.007,.002,PITCH-.036,rib*.029,top+.001,z-.013,C.graphite,{mat:'metal'}))
   }
-  parts.push(box(1.08, 0.07, 0.07, 0, top - 0.035, z, C.blackMetal, { mat: 'metal' }))
 }
+walk.push([0,RISE,-END+LANDING/2],[0,RISE,-END-.45])
 
-// 上端平台支撑柱
-for (const x of [-0.5, 0.5]) {
-  parts.push(box(0.08, 3.88, 0.08, x, 1.94, -3.56, C.blackMetal, { mat: 'metal' }))
-  parts.push(box(0.18, 0.025, 0.18, x, 0.0125, -3.56, C.graphite, { mat: 'metal' }))
-}
-
-// 玻璃栏板：剖面为平行四边形，垂直面，底边贴着梯级线，顶边高 0.55
-const glassPts: Vec2[] = [
-  [-Z_LOW, 0],
-  [Z_LOW, RISE],
-  [Z_LOW, RISE + 0.55],
-  [-Z_LOW, 0.55],
-]
-for (const side of [-1, 1]) {
-  parts.push(prism(glassPts, 0.025, side * 0.55, 0, 0, C.glass, { mat: 'glass', side: 'double', rot: [0, Math.PI / 2, 0] }))
-  parts.push(box(0.12, 0.08, 8.0, side * 0.55, 2.585, 0, C.blackMetal, { mat: 'metal', rot: [ANG, 0, 0] }))
-  parts.push(box(0.03, 0.18, 6.6, side * 0.57, 1.885, 0, C.graphite, { mat: 'metal', rot: [ANG, 0, 0] }))
-  for (const z of [2.4, 0.8, -0.8, -2.4]) {
-    parts.push(box(0.05, 0.6, 0.05, side * 0.55, LINE(z) + 0.3, z, C.graphite, { mat: 'metal' }))
+// Draw the side elevation in (-Z,Y), cutting the lower end flush at grade.
+const truss:Vec2[]=[[-START,0],[START,RISE],[START,0],[-START,0]]
+const glass:Vec2[]=[[-END,0],[-START,0],[START,RISE],[END,RISE],
+  [END,RISE+HAND],[START,RISE+HAND],[-START,HAND],[-END,HAND]]
+const casing = (profile:Vec2[],depth:number,x:number) =>
+  prism(profile,depth,x,0,0,C.graphite,{mat:'metal',rot:[0,Math.PI/2,0]})
+for (const side of [-1,1]) {
+  const x=side*.55
+  parts.push(casing(truss,.1,x))
+  parts.push(prism(glass,.022,x,0,0,C.glass,{mat:'glass',side:'double',rot:[0,Math.PI/2,0]}))
+  parts.push(box(.1,.078,LENGTH,x,RISE/2+HAND,0,C.blackMetal,{mat:'metal',rot:[ANG,0,0]}))
+  parts.push(box(.08,.12,LENGTH,x,RISE/2+.09,0,C.graphite,{mat:'metal',rot:[ANG,0,0]}))
+  for(const z of [3,1.5,0,-1.5,-3]) {
+    parts.push(box(.044,HAND-.12,.035,x,(START-z)*Math.tan(ANG)+(HAND+.12)/2,z,C.steel,{mat:'metal'}))
+  }
+  for(const dir of [-1,1]) {
+    const y=dir===1 ? 0 : RISE
+    const z=dir*(START+LANDING/2)
+    parts.push(box(.1,.078,LANDING-.035,x,y+HAND,z-dir*.0175,C.blackMetal,{mat:'metal'}))
+    parts.push(box(.1,HAND-.035,.075,x,y+(HAND-.035)/2,dir*(END-.04),C.blackMetal,{mat:'metal'}))
+    parts.push(cyl(.04,.04,.1,x,y+HAND-.002,dir*(END-.04),C.blackMetal,{mat:'metal',rot:[0,0,Math.PI/2]},16))
   }
 }
 
-// 上下端盖板 / 梳齿板 / 封头
-parts.push(box(1.2, 0.06, 0.34, 0, 0.03, 3.63, C.graphite, { mat: 'metal' }))
-parts.push(box(1.2, 0.12, 0.34, 0, 3.94, -3.63, C.graphite, { mat: 'metal' }))
-parts.push(box(1.0, 0.03, 0.12, 0, 0.06, Z_LOW + 0.02, C.brass, { mat: 'metal' }))
-parts.push(box(1.0, 0.03, 0.12, 0, RISE - 0.04, -Z_LOW - 0.02, C.brass, { mat: 'metal' }))
-for (const side of [-1, 1]) {
-  parts.push(cyl(0.04, 0.04, 0.08, side * 0.55, 0.585, Z_LOW + 0.04, C.blackMetal, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 12))
-  parts.push(cyl(0.04, 0.04, 0.08, side * 0.55, 4.585, -Z_LOW - 0.04, C.blackMetal, { mat: 'metal', rot: [Math.PI / 2, 0, 0] }, 12))
+for (const dir of [-1,1]) {
+  const y=dir===1 ? 0 : RISE
+  const z=dir*(START+LANDING/2)
+  // A thin entry plate can sit on grade or bridge the lower slab's opening.
+  const thickness=dir===1 ? .012 : .12
+  parts.push(box(1.2,thickness,LANDING,0,y+(dir===1 ? .006 : -.06),z,C.steel,{mat:'metal'}))
+  parts.push(box(1,.004,.055,0,y+(dir===1 ? .014 : .002),dir*(START+.03),C.brass,{mat:'metal'}))
+  for(let i=-16;i<=16;i++) {
+    parts.push(box(.008,.002,LANDING-.09,i*.029,y+(dir===1 ? .013 : .001),z+dir*.025,C.graphite,{mat:'metal'}))
+  }
 }
 
 export default defineModel({
-  id: 'escalator',
-  name: '自动扶梯',
-  category: 'structure',
-  tags: ['escalator', 'vertical transport', '自动扶梯', '电梯', '扶梯'],
-  footprint: [1.2, 7.6],
-  height: 4.63,
-  placement: 'indoor',
+  id:'escalator',name:'自动扶梯',category:'structure',
+  tags:['escalator','vertical transport','自动扶梯','电梯','扶梯'],
+  footprint:[1.2,END*2],height:RISE+HAND+.1,placement:'indoor',
+  stairs:{rise:RISE,risers:STEPS,going:PITCH,clearWidth:1,parallelRuns:true,
+    // The upper opening starts before the route reaches 2 m below the slab underside.
+    opening:{x:0,z:(OPENING_START-END)/2,w:1.2,d:END+OPENING_START},walk},
   parts,
 })

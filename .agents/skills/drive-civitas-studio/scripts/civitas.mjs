@@ -15,7 +15,7 @@ function usage() {
 
 Usage:
   node civitas.mjs status
-  node civitas.mjs scene [--entities] [--limit 200] [--brief]
+  node civitas.mjs scene [--entities] [--circulation] [--limit 200] [--brief]
   node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--level ID] [--query TEXT]
   node civitas.mjs tools
   node civitas.mjs call <tool> [json|@file] [--brief]
@@ -46,7 +46,7 @@ Notes:
 
 function parseFlags(argv) {
   const flags = Object.create(null)
-  const switches = new Set(['brief','entities','current','noClean','png','cpu','transparent'])
+  const switches = new Set(['brief','entities','circulation','current','noClean','png','cpu','transparent'])
   const positional = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -173,7 +173,13 @@ function printResult(json, brief = false) {
   }
   if (brief) {
     const keys = json.data && typeof json.data === 'object' ? Object.keys(json.data) : []
-    console.log(JSON.stringify({ ...base, dataKeys: keys }, null, 2))
+    const audit = json.data?.circulation
+    const circulation = audit && {
+      checked: audit.checked, connected: audit.connected, unknown: audit.unknown,
+      blocked: audit.stairs.filter(stair => !stair.connected).map(({id, buildingId, issues}) => ({id, buildingId, issues})),
+      withWarnings: audit.stairs.filter(stair => stair.warnings.length).length,
+    }
+    console.log(JSON.stringify({ ...base, dataKeys: keys, circulation }, null, 2))
     return
   }
   const payload = stripImageData(json)
@@ -288,9 +294,11 @@ async function main() {
   if (command === 'scene') {
     const payload = {}
     if (flags.entities) payload.includeEntities = true
+    if (flags.circulation) payload.includeCirculation = true
     const limit = numberFlag(flags, 'limit')
     if (limit !== undefined) payload.entityLimit = limit
     const json = await callTool('get_scene', payload)
+    if (flags.circulation && json.ok && !json.data?.circulation) throw new Error('The running desktop build does not expose circulation audits. Rebuild or restart the updated app.')
     printResult(json, Boolean(flags.brief))
     return
   }

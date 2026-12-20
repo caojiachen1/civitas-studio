@@ -1,4 +1,5 @@
 import { objectSize } from '../editor/objectSize'
+import { auditDocumentStairs, stairOpening } from '../editor/circulation'
 import { isVisualStyle, VISUAL_STYLES } from '../editor/types'
 import { invoke } from '@tauri-apps/api/core'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
@@ -655,6 +656,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       properties: {
         includeEntities: { type: 'boolean', description: 'Include entity list (default false).' },
+        includeCirculation: { type: 'boolean', description: 'Run read-only geometric stair connectivity, support, wall collision and 2 m headroom checks, including building interiors (default false).' },
         entityLimit: { type: 'number', description: 'Max entities to return (default 300, max 1000).' },
         levelId: { type: 'string', description: 'Only entities on this level (openings follow their wall).' },
         kind: { type: 'string', description: 'Only this entity kind: wall/opening/object/path/slab/roof/building.' },
@@ -936,11 +938,11 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'cut_floor_opening',
     title: '楼板开洞 / 楼梯井',
     description:
-      'Cut a real rectangular opening through the slab above the active (or fromLevelId) level, or through all levels above for an elevator shaft. Pass objectId to derive the exact stair/escalator/elevator footprint (no gap), or supply x/z/width/depth manually. Use levelId to cut a specific level.',
+      'Cut a rectangular opening through the slab above the active (or fromLevelId) level, or through all levels above for an elevator shaft. Pass objectId to use the model clear opening or its footprint when unspecified. Alternatively supply x/z/width/depth manually. Use levelId to cut a specific level.',
     inputSchema: {
       type: 'object',
       properties: {
-        objectId: { type: 'string', description: 'Stair/escalator/elevator object id; uses its exact footprint, position, rotation and level.' },
+        objectId: { type: 'string', description: 'Stair/escalator/elevator object id. Uses its local opening, scale, position, rotation and level.' },
         x: { type: 'number' },
         z: { type: 'number' },
         width: { type: 'number', minimum: 0.4, maximum: 40 },
@@ -1551,6 +1553,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           context,
           perf: useRuntime.getState().perf,
           render: getEditorScene()?.getRenderDiagnostics() ?? null,
+          circulation: bool(args.includeCirculation) ? auditDocumentStairs(state.doc) : undefined,
           view: getEditorScene()?.getView() ?? null,
           cameraEye: getEditorScene()?.getCameraPosition() ?? null,
           interiorViews: state.doc.entityOrder.flatMap(id=>{
@@ -1613,6 +1616,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           tags: model.tags,
           footprint: model.footprint,
           height: model.height,
+          stairs: model.stairs ? {rise:model.stairs.rise,risers:model.stairs.risers,going:model.stairs.going,clearWidth:model.stairs.clearWidth,opening:model.stairs.opening} : undefined,
           placement: model.placement,
           wallAlign: Boolean(model.wallAlign),
         }))
@@ -1953,11 +1957,13 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           if (!entity || entity.kind !== 'object') return errorResult('objectId 必须指向一个楼梯/扶梯/电梯对象。')
           const model = objectModel(entity.modelId)
           if (!model) return errorResult('无法读取该对象的占地尺寸。')
+          const definition=getModel(entity.modelId)
+          const opening=definition ? stairOpening(entity,definition) : null
           cutInput = {
-            x: entity.x,
-            z: entity.z,
-            width: objectSize(entity, model.footprint, model.height)[0],
-            depth: objectSize(entity, model.footprint, model.height)[2],
+            x: opening?.x ?? entity.x,
+            z: opening?.z ?? entity.z,
+            width: opening?.w ?? objectSize(entity, model.footprint, model.height)[0],
+            depth: opening?.d ?? objectSize(entity, model.footprint, model.height)[2],
             rot: entity.rot,
             fromLevelId: entity.levelId,
             allAbove: bool(args.allAbove),

@@ -1,5 +1,6 @@
 import { objectSize } from '../editor/objectSize'
-import { createElement, useMemo } from 'react'
+import { createElement, useMemo, useState } from 'react'
+import { auditStairs, stairMetrics, stairOpening, type StairAudit } from '../editor/circulation'
 import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
 import { checkWorktopResize, checkOpeningPlacement, checkPathPlacement } from '../editor/validation'
 import { endPoint, formatLength, formatSize, wallAngle } from '../editor/precision'
@@ -711,6 +712,9 @@ function RoofFields({ roof, update }: { roof: RoofEntity; update: Update }) {
 }
 
 function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'object' }>; update: Update }) {
+  const doc = useEditor(state=>state.doc)
+  const revision = useEditor(state=>state.revision)
+  const [audit,setAudit] = useState<{revision:number;id:string;report:StairAudit} | null>(null)
   const model = getModel(entity.modelId)
   const asset = useEditor((state) => state.doc.customAssets.find((item) => item.id === entity.modelId))
   const toast = useRuntime((state) => state.toast)
@@ -727,15 +731,18 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
           : rule === 'on-water'
             ? '需放置在水面上'
             : '任意位置'
-  const stairLike = /(stair|escalator|elevator)/.test(entity.modelId)
+  const stairLike = model?.stairs || /(stair|escalator|elevator)/.test(entity.modelId)
   const footprint = model?.footprint ?? asset?.footprint ?? [2.4, 2.4]
   const [width, height, depth] = objectSize(entity, footprint, modelHeight ?? 1)
+  const metrics = stairMetrics(entity,doc.levels)
+  const report = audit?.revision===revision && audit.id===entity.id ? audit.report : null
   const cutOpening = (allAbove: boolean) => {
+    const opening=model ? stairOpening(entity,model) : {x:entity.x,z:entity.z,w:width,d:depth,rot:entity.rot}
     const result = cutFloorOpening({
-      x: entity.x,
-      z: entity.z,
-      width, depth,
-      rot: entity.rot,
+      x: opening.x,
+      z: opening.z,
+      width:opening.w, depth:opening.d,
+      rot: opening.rot,
       fromLevelId: entity.levelId,
       allAbove,
     })
@@ -765,6 +772,30 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
         </div>
       </Section>
       <p className="micro-hint">宽、深、高按模型标称尺寸沿单轴缩放。离地高度相对于所属楼层。</p>
+      {metrics && (
+        <Section title="楼梯连通检查">
+          <div className="readout-row"><span>实际踏步升高</span><strong>{formatLength(metrics.rise,unit)}</strong></div>
+          <div className="readout-row"><span>目标层高</span><strong>{metrics.targetRise===null ? '无上层' : formatLength(metrics.targetRise,unit)}</strong></div>
+          <div className="readout-row"><span>踢面 / 踏面</span><strong>{Math.round(metrics.riser*1000)} / {Math.round(metrics.going*1000)} mm</strong></div>
+          <div className="readout-row"><span>梯段净宽</span><strong>{formatLength(metrics.clearWidth,unit)}</strong></div>
+          {[...metrics.issues,...metrics.warnings].map(text=><p key={text} className="micro-hint">{text}</p>)}
+          <div className="button-row">
+            {metrics.targetRise!==null && metrics.targetRise>0 && <button type="button" className="soft-button" onClick={()=>update({scaleY:metrics.targetRise!/(model!.stairs!.rise*entity.scale)})}>踏步对齐上层</button>}
+            <button type="button" className="soft-button" onClick={()=>{
+              const checked=auditStairs(doc,entity.id)[0]
+              if(checked) setAudit({revision,id:entity.id,report:checked})
+            }}>检查实际通行</button>
+          </div>
+          {report && <>
+            <p className="micro-hint">{report.connected ? '几何路线连通' : '通行检查发现问题'} · {report.samples} 个采样点{report.minimumHeadroom!==null ? ` · 最低净高 ${report.minimumHeadroom.toFixed(3)} m` : ''}</p>
+            {report.issues.filter(text=>!metrics.issues.includes(text)).map(text=><p key={text} className="micro-hint">{text}</p>)}
+            {report.failures.slice(0,1).map(({point,obstacleId})=><p className="micro-hint" key="location">
+              首处异常 XYZ · {point.map(v=>formatLength(v,unit)).join(' / ')}{obstacleId && ' · '+obstacleId}
+            </p>)}
+          </>}
+          <p className="micro-hint">检查脚下支撑、楼板洞口、墙体和 2 m 净高。调整高度后应重新检查踏步比例和洞口。此检查不构成建筑规范认证。</p>
+        </Section>
+      )}
       {stairLike && (
         <Section title="楼层洞口 / 楼梯井">
           <div className="button-row">
@@ -778,7 +809,7 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
             )}
           </div>
           <p className="micro-hint">
-            洞口按当前模型占地尺寸精确切割（不留边距）；电梯井可一次贯穿所有上层。
+            楼梯优先使用模型定义的净洞口，保留栏杆落脚处；电梯井可一次贯穿所有上层。
           </p>
         </Section>
       )}

@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { getModel } from '../models/registry'
+import { stairOpening } from './circulation'
 import { wallJoints } from './wallJoints'
 import { buildWall } from './builders/walls'
 import { buildSlab } from './builders/slabs'
@@ -62,8 +64,8 @@ export const BUILDING_TEMPLATES: BuildingTemplate[] = [
     roofFinish: 'terracotta',
     windowStyle: 'wide',
     doorStyle: 'double',
-    stairModel: 'stair-straight',
-    stairScale: 0.7,
+    stairModel: 'stair-u-storey',
+    stairScale: 1,
     glassy: false,
   },
   {
@@ -81,8 +83,8 @@ export const BUILDING_TEMPLATES: BuildingTemplate[] = [
     roofFinish: 'slate',
     windowStyle: 'standard',
     doorStyle: 'single',
-    stairModel: 'stair-straight',
-    stairScale: 0.7,
+    stairModel: 'stair-u-storey',
+    stairScale: 1,
     glassy: false,
   },
   {
@@ -100,8 +102,8 @@ export const BUILDING_TEMPLATES: BuildingTemplate[] = [
     roofFinish: 'slate',
     windowStyle: 'picture',
     doorStyle: 'double',
-    stairModel: 'stair-l',
-    stairScale: 0.7,
+    stairModel: 'stair-u-storey',
+    stairScale: 1,
     glassy: true,
   },
   {
@@ -119,8 +121,8 @@ export const BUILDING_TEMPLATES: BuildingTemplate[] = [
     roofFinish: 'charcoal',
     windowStyle: 'picture',
     doorStyle: 'glass',
-    stairModel: 'stair-spiral',
-    stairScale: 0.6,
+    stairModel: 'stair-u-storey',
+    stairScale: 1,
     glassy: true,
   },
 ]
@@ -238,6 +240,10 @@ export function createTemplateInterior(
   const windowStyle = overrides?.windowStyle ?? template.windowStyle
   const roofFinish = overrides?.roofFinish ?? template.roofFinish
 
+  const stairX = template.glassy ? 0 : -halfW/2
+  const stairZ = template.glassy ? -0.55 : -halfD+2.55
+  const stairDef = getModel(template.stairModel)
+
   for (let floor = 0; floor < floors; floor++) {
     const level = levels[floor]
     const elevation = level.elevation
@@ -280,6 +286,10 @@ export function createTemplateInterior(
       thickness: 0.2,
       style: template.slabStyle,
     }
+    if (floor > 0 && stairDef?.stairs) {
+      const opening = stairOpening({x:stairX,z:stairZ,rot:0,scale:template.stairScale},stairDef)
+      slab.holes = [{id:bid('stairwell'),...opening}]
+    }
     entities.push(slab)
 
     const doorStyle = DOOR_STYLES.find((item) => item.id === template.doorStyle) ?? DOOR_STYLES[0]
@@ -298,12 +308,14 @@ export function createTemplateInterior(
     }
 
     if (template.glassy) {
-      const core = 2.15 + (template.id === 'tower' ? 0.35 : 0)
+      const core = 1.65
+      const back = -3.05
+      const front = 3.25
       const coreWalls = [
-        makeWall(level.id, [-core, -core], [core, -core], template.floorHeight, 0.18, trimColor),
-        makeWall(level.id, [core, -core], [core, core], template.floorHeight, 0.18, trimColor),
-        makeWall(level.id, [core, core], [-core, core], template.floorHeight, 0.18, trimColor),
-        makeWall(level.id, [-core, core], [-core, -core], template.floorHeight, 0.18, trimColor),
+        makeWall(level.id, [-core, back], [core, back], template.floorHeight, 0.18, trimColor),
+        makeWall(level.id, [core, back], [core, front], template.floorHeight, 0.18, trimColor),
+        makeWall(level.id, [core, front], [-core, front], template.floorHeight, 0.18, trimColor),
+        makeWall(level.id, [-core, front], [-core, back], template.floorHeight, 0.18, trimColor),
       ]
       entities.push(...coreWalls)
       const coreDoor = DOOR_STYLES.find((item) => item.id === 'single') ?? DOOR_STYLES[0]
@@ -334,8 +346,8 @@ export function createTemplateInterior(
         kind: 'object',
         levelId: level.id,
         modelId: template.stairModel,
-        x: template.glassy ? 0 : -halfW + 2.2,
-        z: template.glassy ? 0 : -halfD + 2.8,
+        x: stairX,
+        z: stairZ,
         rot: 0,
         scale: template.stairScale,
       }

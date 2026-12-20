@@ -4,7 +4,7 @@ import type { EditorDocument, Entity, ObjectEntity, SlabEntity, Vec2 } from './t
 
 export function siteModel(id: string | null) {
   const category = getModel(id)?.category
-  return !!category && ['outdoor', 'street', 'vehicles', 'vegetation', 'infrastructure'].includes(category)
+    return !!category && ['outdoor', 'street', 'vehicles', 'vegetation', 'infrastructure'].includes(category)
 }
 
 export function siteEntity(entity?: Entity) {

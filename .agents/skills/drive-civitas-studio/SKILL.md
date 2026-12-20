@@ -104,17 +104,34 @@ Limits: 24 actions per plan, ~600 created entities, whole plan rolls back on any
 
 ## Stairs and floor openings
 
-Stairs/escalators are models: placing one does **not** automatically cut the slab. Add a real opening with `cut_floor_opening`, or select the model in the Inspector and use **楼层洞口 → 在上一层开洞** (elevators also have **贯穿上方所有楼层**).
+New building templates generate complete 3.2 m double-flight stairs and real openings. Catalog placement is independent. Place a stair, then call `cut_floor_opening` for the slab above. Elevator shafts can use `allAbove:true`.
 
-Use `stair-u-full` for a real 4.6 m storey: its top landing reaches the next floor. `stair-open-double` and `stair-u` are **half-storey** models (their height includes railings, not the step top); scaling them by model height leaves a missing flight. Stretch a genuinely short elevator/escalator only with `scaleY` when needed:
+Choose by actual tread rise, available plan area and clear width. `height` includes rails and cannot determine floor connectivity. `list_models` returns `stairs.rise`, `risers`, `going`, `clearWidth` and the local opening rectangle.
+
+| Model | Actual rise | Going | Footprint |
+| --- | --- | --- | --- |
+| `stair-u-storey` | 3.2 m, 20 risers | 280 mm | 2.6 × 4.2 m |
+| `stair-u-public` | 4.6 m, 28 risers | 280 mm | 3.0 × 5.4 m |
+| `stair-u-full` | 4.6 m, 28 risers | 220 mm, compact and steep | 2.6 × 4.2 m |
+| `stair-u` | 2.88 m | 300 mm | 2.6 × 4.0 m |
+| `stair-open-double` | 2.24 m, two exits | 280 mm | 4.24 × 4.0 m |
+| `escalator` | 4.0 m, 23 steps | 346 mm horizontal pitch | 1.2 × 8.8 m overall, about 1.2 × 5.15 m upper opening |
+| `fire-escape` | 2.72 m, 16 risers | 280 mm | 2.28 × 4.6 m |
 
 ```bash
-node scripts/civitas.mjs call place_model '{"modelId":"stair-u-full","x":52,"z":33}'
+node scripts/civitas.mjs call place_model '{"modelId":"stair-u-storey","x":0,"z":0}'
+node scripts/civitas.mjs find --kind object --model stair-u-storey
 node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_stair_id"}'
-node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift_id","allAbove":true}'
+node scripts/civitas.mjs scene --circulation
 ```
 
-`objectId` derives the exact model footprint (no surrounding gap). Manual `x/z/width/depth` is also supported, but must match the footprint exactly for a tight opening. The hole must fit inside a single slab. Slabs also accept world-space `holes` directly in `add_slab`/`update_entity`, and the Inspector can add/delete/resize them.
+The object-based opening uses the model's clear opening metadata, preserving the slab rim below guard posts. Manual dimensions and hole rotation remain supported, and a hole must fit within one slab. Avoid using an old footprint value as the opening for a different stair. The Inspector provides opening controls, **踏步对齐上层** and **检查实际通行**. Height alignment is undoable and may change tread proportions, so recheck afterwards.
+
+For a 4.6 m escalator storey, scale the nominal 4.0 m rise vertically to `1.15`, then cut the opening from the final placed object. Keep its lateral and depth scales at `1` unless the opening and neighbouring clearances are recalculated. Steps are a static geometric representation, not animated machinery.
+
+`get_scene` with `includeCirculation:true` performs a read-only geometry audit, including building interiors. It checks actual rise, tread-centre support, interpolated routes, both exits of split stairs, landing support, wall openings, nearby models, roofs and a 2 m headroom target. Results include `connected`, issues, warnings and sample failure positions. A null minimum headroom means no overhead surface was found within the upward probe. The audit is opt-in and outside the render loop. Geometric sampling does not certify building regulations, structural safety or every point in the free volume. The camera has orbit navigation and does not simulate a walking character.
+
+Old projects retain their stored placement, scales, walls and holes. Rebuilt catalog geometry is used on load. Review old holes and run the audit before calling a saved building traversable. Legacy installations can be outside their slabs or blocked by façades even when their model is valid in isolation. The compact `stair-u-full` has a narrow 220 mm going, and `fire-escape` has 825 mm modeled clear width. Both trigger review warnings. Narrow spiral stairs retain size limits and warnings. Never silently resize an existing building or replace an open project to repair it.
 
 ## Coordinates and units
 
@@ -129,7 +146,7 @@ node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift_id","allA
 - `add_opening` cannot reference a wall created earlier unless that `add_wall` had an explicit `id`.
 - `enter_building` switches the document to interior levels. Call `exit_building` before city/building-wide operations; `generate_city`/`place_building` fail inside a session.
 - `update_entity` validates geometry. If it errors, adjust coordinates instead of forcing via multiple edits.
-- A stair/escalator model alone does not cut the floor: call `cut_floor_opening` or use the Inspector's stairwell buttons; use `scaleY` so the flight reaches the next floor.
+- Catalog stairs/escalators require an opening. Match actual tread rise to the storey, then cut the defined clear opening and run the circulation audit.
 - Destructive: `clear_level`, `new_project`, `open_project` require explicit confirmation; save before replacing the project.
 - File tools need absolute paths and the desktop app; imported models are embedded into the project file.
 - Ordinary calls time out after 120 s. Cycles calls have 1800 s. Split large batches.
@@ -159,6 +176,6 @@ Roads on one level form a network. Junctions trim the approach meshes and join t
 
 During motion, architectural and graphite views keep FXAA and MSAA active. Adaptive quality reduces distant building geometry, shadow refresh frequency and linework detail before it reduces anti-aliasing. Cached building silhouette proxies are used only for distant unselected buildings while moving. Captures, selected buildings and idle refinement restore full geometry.
 
-For performance QA, inspect `get_scene.render` for the actual GPU renderer, FPS, draw calls, triangles, pixel ratio and MSAA samples. The Windows desktop requests the high-performance GPU at WebView2 startup. Confirm the returned GPU name. Distant repeated shells use instanced geometry during motion, while selection, captures and idle refinement retain the complete model. All nine viewport styles run MSAA and FXAA with bounded sharpening. Record viewport dimensions and scene composition with benchmarks.
+For performance QA, inspect `get_scene.render` for the actual GPU renderer, FPS, draw calls, triangles, pixel ratio and MSAA samples. The Windows desktop requests the high-performance GPU at WebView2 startup. Confirm the returned GPU name. Distant repeated shells use instanced geometry during motion. Repeated opaque catalog components use complete-geometry GPU instances in uncut 3D views. Transparent parts retain individual sorting, and selected objects and captures use the original meshes. All nine viewport styles run MSAA and FXAA with bounded sharpening. Record viewport dimensions and scene composition with benchmarks.
 
 For deeper API semantics read `references/api.md`; for step-by-step modeling sessions read `references/workflows.md`.

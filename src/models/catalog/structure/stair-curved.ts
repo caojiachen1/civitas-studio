@@ -122,13 +122,17 @@ for (let i = 0; i < STEPS - 1; i++) {
 }
 parts.push(sphere(0.026, CX + RP * Math.cos((STEPS - 0.5) * DA), TOP + PH + 0.02, CZ + RP * Math.sin((STEPS - 0.5) * DA), C.brass, { mat: 'metal' }, 10))
 
+parts.push(box(1.2,.12,.1,.6,-.06,-1.25,C.concrete,{mat:'stone'}))
+parts.push(box(.1,.12,1.2,-1.25,TOP-.06,.6,C.concrete,{mat:'stone'}))
 export default defineModel({
   id: 'stair-curved',
   name: '弧形楼梯',
   category: 'structure',
   tags: ['stairs', 'curved stair', 'quarter turn', '弧形楼梯', '旋转楼梯'],
-  footprint: [2.6, 2.6],
+  footprint: [2.7, 2.7],
   height: 3.77,
   placement: 'indoor',
+  stairs: {rise:RISE*STEPS,risers:STEPS,going:1.8*DA,clearWidth:1.06,
+    opening:{x:0,z:0,w:2.6,d:2.6},walk:[[.6,0,-1.75],...Array.from({length:STEPS},(_,i):[number,number,number]=>[-1.2+1.8*Math.cos((i+0.5)*DA),RISE*(i+1),-1.2+1.8*Math.sin((i+0.5)*DA)]),[-1.75,TOP,.6]]},
   parts,
 })

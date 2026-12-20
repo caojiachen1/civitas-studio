@@ -44,6 +44,10 @@ const { snapLength, snapFractions, relationalWallPoint, relationalRectCorner } =
 const { roadNetwork, roadSections, junctionCorners, nearestRoadPoint } = await load('editor/roadNetwork')
 const { buildPath } = await load('editor/builders/paths')
 const { roadCrossingCenters } = await load('editor/builders/roadDetails')
+const { auditStairs, stairOpening, stairPoint, stairMetrics, circulationClearances } = await load('editor/circulation')
+const { furnishInterior } = await load('editor/furnish')
+const { ObjectInstances } = await load('editor/objectInstances')
+const { verticalRayScene } = await load('editor/verticalRay')
 const { BuildingCache, shellKey } = await load('editor/buildingCache')
 
 const get = useEditor.getState
@@ -1090,4 +1094,168 @@ test('Cycles skips hidden material groups, respects draw ranges, and retains vis
   assert.equal(packet.meshes[0].slots[1],4*2)
   assert.equal(packet.meshes[0].index[1],4*3*4)
   assert.equal(packet.meshes[1].index[1],36*4)
+})
+
+
+test('template stair routes connect every storey through actual slab openings', () => {
+  let checked=0
+  for(const template of ['villa','townhouse','office','tower']) {
+    const building=createBuildingEntity(template,levelId,18,-11,0.72)
+    const doc=interiorToWorld(building.interior,building,1.4,[])
+    const reports=auditStairs(doc)
+    assert.equal(reports.length,building.floors-1)
+    for(const report of reports) {
+      assert.equal(report.connected,true,template+' '+JSON.stringify(report))
+      near(report.rise,3.2)
+      near(report.riser,.16)
+      near(report.going,.28)
+      assert.ok(report.samples>70)
+      assert.ok(report.minimumHeadroom===null || report.minimumHeadroom>=1.99)
+      checked++
+    }
+    furnishInterior(building.interior,{maxFloors:40,openPlan:['office','tower'].includes(template)})
+    for(const report of auditStairs(building.interior)) assert.equal(report.connected,true,template+' furnished '+JSON.stringify(report))
+  }
+  assert.equal(checked,19)
+})
+
+test('stair audit detects scaled flights, missing holes, blocked exits and low ceilings', () => {
+  const b=createBuildingEntity('villa',levelId,0,0)
+  const stair=Object.values(b.interior.entities).find(e=>e.kind==='object')
+  const slab=Object.values(b.interior.entities).find(e=>e.kind==='slab' && e.levelId!==stair.levelId)
+  stair.scale=.7
+  assert.ok(stairMetrics(stair,b.interior.levels).issues.some(s=>s.includes('踏步升高')))
+  stair.scale=1
+  slab.holes=[]
+  assert.equal(auditStairs(b.interior)[0].connected,false)
+  slab.holes=[{id:'hole',...stairOpening(stair,getModel(stair.modelId))}]
+  const blocker={id:'block',kind:'wall',levelId:stair.levelId,a:[stair.x-2,stair.z+2.55],b:[stair.x+2,stair.z+2.55],height:3.2,thickness:.16,color:'#fff'}
+  b.interior.entities.block=blocker
+  assert.ok(auditStairs(b.interior)[0].issues.includes('行走路线与墙体碰撞'))
+  delete b.interior.entities.block
+  b.interior.entities.ceiling={...slab,id:'ceiling',levelId:'low',holes:[],w:14,d:10}
+  b.interior.levels.push({id:'low',name:'low',elevation:1.9})
+  assert.ok(auditStairs(b.interior)[0].issues.some(s=>s.includes('净高')))
+})
+
+test('full-storey and compact U stairs have precise rise and supported stacked routes', () => {
+  for(const modelId of ['stair-u-storey','stair-u-public','stair-u-full','stair-u']) {
+    const def=getModel(modelId),rise=def.stairs.rise
+    const objects=[0,1].map(i=>({id:'st'+i,kind:'object',levelId:'l'+i,modelId,x:0,z:0,rot:0,scale:1}))
+    const slabs=[0,1,2].map(i=>({id:'sl'+i,kind:'slab',levelId:'l'+i,x:0,z:0,w:14,d:14,rot:0,style:'concrete',thickness:.2,
+      holes:i ? [{id:'h'+i,...stairOpening(objects[0],def)}] : []}))
+    const doc={levels:[0,1,2].map(i=>({id:'l'+i,name:''+i,elevation:i*rise})),entities:Object.fromEntries([...objects,...slabs].map(e=>[e.id,e]))}
+    for(const report of auditStairs(doc)) assert.equal(report.connected,true,modelId+' '+JSON.stringify(report))
+    const mesh=createModelObject(def)
+    const bounds=new THREE.Box3().setFromObject(mesh)
+    assert.ok(bounds.min.y>=-.015,modelId+' below floor '+bounds.min.y)
+    assert.ok(bounds.max.y<=def.height+.01,modelId+' height '+bounds.max.y)
+    assert.ok(bounds.min.x>=-def.footprint[0]/2-.01 && bounds.max.x<=def.footprint[0]/2+.01)
+    assert.ok(bounds.min.z>=-def.footprint[1]/2-.01 && bounds.max.z<=def.footprint[1]/2+.01)
+  }
+})
+
+test('every catalog stair describes actual tread rise independently from rail height', () => {
+  const stairs=CATALOG_MODELS.filter(m=>m.id.startsWith('stair-'))
+  assert.equal(stairs.length,12)
+  for(const def of stairs) {
+    assert.ok(def.stairs,def.id)
+    assert.ok(def.stairs.rise>0 && def.stairs.rise<def.height,def.id)
+    assert.ok(def.stairs.walk.length>=def.stairs.risers,def.id)
+    const bounds=new THREE.Box3().setFromObject(createModelObject(def))
+    assert.ok(bounds.max.y<=def.height+.01,def.id+' height '+bounds.max.y)
+    assert.ok(bounds.min.x>=-def.footprint[0]/2-.012 && bounds.max.x<=def.footprint[0]/2+.012,def.id+' X '+bounds.min.x+'..'+bounds.max.x)
+    assert.ok(bounds.min.z>=-def.footprint[1]/2-.012 && bounds.max.z<=def.footprint[1]/2+.012,def.id+' Z '+bounds.min.z+'..'+bounds.max.z)
+    assert.ok(circulationClearances([{id:'x',kind:'object',levelId,modelId:def.id,x:4,z:5,rot:.5,scale:1}],levelId).length>=3)
+  }
+})
+
+
+test('catalog stair geometry supports a floor-to-floor route',()=>{
+  const results=[]
+  for(const def of CATALOG_MODELS.filter(m=>m.id.startsWith('stair-')||m.id==='fire-escape')) {
+    const object={id:'st',kind:'object',levelId:'l0',modelId:def.id,x:0,z:0,rot:0,scale:1}
+    const slabs=[0,1].map(i=>({id:'sl'+i,kind:'slab',levelId:'l'+i,x:0,z:0,w:30,d:30,rot:0,style:'concrete',thickness:.2,
+      holes:i ? [{id:'h',...stairOpening(object,def)}] : []}))
+    const doc={levels:[0,1].map(i=>({id:'l'+i,name:''+i,elevation:i*def.stairs.rise})),entities:Object.fromEntries([object,...slabs].map(e=>[e.id,e]))}
+    if(def.placement==='outdoor' && def.id!=='fire-escape') {slabs[1].holes=[];slabs[1].d=10;slabs[1].z=-def.stairs.opening.d/2-5}
+    const report=auditStairs(doc)[0]
+    if(!report.connected) results.push({id:def.id,issues:report.issues,failures:report.failures})
+  }
+  assert.deepEqual(results,[])
+})
+
+test('stacked escalators retain 2 m headroom and supported upper exits',()=>{
+  const model=getModel('escalator')
+  assert.equal(model.stairs.risers,23)
+  for(const scaleY of [1,1.15]) {
+    const floorRise=model.stairs.rise*scaleY
+    const objects=[0,1].map(i=>({id:'es'+i,kind:'object',levelId:'l'+i,modelId:'escalator',x:0,z:0,rot:0,scale:1,scaleY}))
+    const slabs=[0,1,2].map(i=>({id:'sf'+i,kind:'slab',levelId:'l'+i,x:0,z:0,w:20,d:20,rot:0,style:'concrete',thickness:.2,
+      holes:i?objects.filter(o=>o.levelId===`l${i-1}`).map(o=>({id:'h'+o.id,...stairOpening(o,model)})):[]}))
+    const doc={levels:[0,1,2].map(i=>({id:'l'+i,name:''+i,elevation:i*floorRise})),entities:Object.fromEntries([...objects,...slabs].map(e=>[e.id,e]))}
+    const reports=auditStairs(doc)
+    assert.equal(reports.length,2)
+    for(const report of reports) {
+      assert.equal(report.connected,true,JSON.stringify(report))
+      near(report.rise,floorRise)
+      near(report.riser,model.stairs.rise*scaleY/model.stairs.risers)
+      assert.ok(report.minimumHeadroom>=1.99)
+      assert.ok(report.samples>100)
+    }
+    const opening=stairOpening(objects[0],model)
+    const exit=stairPoint(objects[0],model.stairs.walk.at(-1))
+    assert.ok(opening.d<model.footprint[1]*.7)
+    assert.ok(Math.abs(exit[2]-opening.z)>opening.d/2)
+  }
+})
+
+
+test('catalog instances retain transforms and shared resources through edit, deletion and capture restoration',()=>{
+  const batches=new ObjectInstances(),world=new THREE.Group(),a=createModelObject(getModel('stair-u-storey')),b=createModelObject(getModel('stair-u-storey'))
+  world.position.set(3,1,-4);world.rotation.y=.3
+  b.position.set(4,.2,-3);b.rotation.y=.7;b.scale.set(1.2,1.1,.9)
+  world.add(a,b);world.updateMatrixWorld(true)
+  const source=a.children[0],other=b.children[0]
+  let released=0;source.geometry.addEventListener('dispose',()=>released++)
+  batches.collect(a);batches.collect(b);batches.prepare(world)
+  const instance=world.children.find(o=>o.isInstancedMesh)
+  assert.ok(instance);assert.equal(instance.count,2);assert.equal(source.visible,false)
+  const matrix=new THREE.Matrix4();instance.getMatrixAt(1,matrix);matrix.premultiply(world.matrixWorld)
+  for(let i=0;i<16;i++) assert.ok(Math.abs(matrix.elements[i]-other.matrixWorld.elements[i])<1e-6)
+  batches.restore()
+  assert.equal(source.visible,true);assert.equal(other.visible,true);assert.equal(instance.visible,false)
+  b.position.x=6;world.updateMatrixWorld(true)
+  batches.collect(a);batches.collect(b);batches.prepare(world);batches.restore()
+  batches.collect(a);batches.prepare(world);batches.restore()
+  assert.ok(!world.children.some(o=>o.isInstancedMesh))
+  assert.equal(released,0)
+  batches.dispose();assert.equal(released,0)
+})
+
+test('accelerated vertical rays agree with triangle raycasting after arbitrary mesh transforms',()=>{
+  const scene=new THREE.Group()
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,.3,3),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}))
+  mesh.position.set(4,2,-3);mesh.rotation.set(.31,.73,.24);mesh.scale.set(1.1,1.2,.8);mesh.userData.auditId='box';scene.add(mesh)
+  const fast=verticalRayScene(scene),ray=new THREE.Raycaster()
+  for(let x=2;x<=6;x+=.2) for(let z=-5;z<=-1;z+=.2) {
+    ray.set(new THREE.Vector3(x,5,z),new THREE.Vector3(0,-1,0));ray.far=10
+    const a=fast(x,5,z,false,10),b=ray.intersectObject(mesh)[0]
+    assert.equal(!!a,!!b)
+    if(a) assert.ok(Math.abs(a.y-b.point.y)<1e-6)
+  }
+})
+
+test('circulation API is opt-in, read-only and exposes actual riser metadata',async()=>{
+  const b=createBuildingEntity('villa',levelId,0,0)
+  get().addEntity(b)
+  const original=get().doc,past=get().past
+  const plain=await runMcpTool('get_scene',{})
+  assert.equal(plain.data.circulation,undefined)
+  const checked=await runMcpTool('get_scene',{includeCirculation:true})
+  assert.equal(checked.data.circulation.checked,1)
+  assert.equal(checked.data.circulation.connected,1)
+  assert.equal(get().doc,original);assert.equal(get().past,past)
+  const models=await runMcpTool('list_models',{query:'stair-u-storey'})
+  assert.equal(models.data.models[0].stairs.rise,3.2)
 })

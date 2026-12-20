@@ -138,13 +138,22 @@ for (const side of [-1, 1]) {
 parts.push(box(4.08, 0.06, 0.06, 0, LAND_TOP + 0.9, ZL1 + 0.03, C.walnut, { mat: 'wood' }))
 parts.push(cyl(0.018, 0.018, 0.9, 0, LAND_TOP + 0.45, ZL1 + 0.03, C.blackMetal, { mat: 'metal' }, 8))
 
+// Upper exits continue across the remaining run to the slab edge.
+for(const x of [-SIDE_X,SIDE_X]) parts.push(box(1.1,0.14,0.89,x,2.24-0.07,1.555,C.concrete,{mat:'stone'}))
+const walk: [number,number,number][]=[[0,0,2.45],...Array.from({length:LOW},(_,i):[number,number,number]=>[0,lowTop(i),lowZ(i)]),
+  [0,LAND_TOP,-1.12],[SIDE_X,LAND_TOP,-1.12],
+  ...Array.from({length:UPP},(_,i):[number,number,number]=>[SIDE_X,upTop(i),upZ(i)]),[SIDE_X,2.24,2.45]]
 export default defineModel({
   id: 'stair-open-double',
   name: '双分式楼梯',
   category: 'structure',
   tags: ['stairs', 'double stair', 'bifurcated', '双分', '剪刀楼梯', '对称楼梯'],
-  footprint: [4.2, 3.4],
-  height: 3.09,
+  footprint: [4.24, 4.0],
+  height: 3.22,
   placement: 'indoor',
+  stairs:{rise:RISE*(LOW+UPP),risers:LOW+UPP,going:TREAD,clearWidth:0.96,parallelRuns:true,
+    opening:{x:0,z:.15,w:4.2,d:3.7},
+    walk,branches:[walk.map(([x,y,z])=>[-x,y,z])],
+  },
   parts,
 })

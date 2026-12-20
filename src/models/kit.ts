@@ -516,10 +516,13 @@ export function buildModelTemplate(def: ModelDef): TemplatePart[] {
   return parts
 }
 
-export function createModelObject(def: ModelDef): THREE.Group {
+export function createModelObject(def: ModelDef, continuesAbove = false): THREE.Group {
   const group = new THREE.Group()
   group.name = def.name
-  const parts = buildModelTemplate(def)
+  const guard = !continuesAbove && def.stairs?.terminalGuard
+  const parts = buildModelTemplate(guard
+    ? { ...def, id: def.id + ':terminal', parts: [...def.parts, ...guard] }
+    : def)
   for (const part of parts) {
     const mesh = new THREE.Mesh(part.geometry, part.material)
     mesh.castShadow = def.shadow !== false && part.castsShadow

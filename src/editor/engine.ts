@@ -1,4 +1,6 @@
 import { BuildingCache, type ShellView } from './buildingCache'
+import { ObjectInstances } from './objectInstances'
+import { stairContinuations } from './circulation'
 import { nearestRoadPoint, roadNetwork, type RoadLayout } from './roadNetwork'
 import { relationalPathPoint, relationalRectCorner, relationalWallPoint } from './relationalSnap'
 import { cyclesPacket, type RenderOptions } from './cycles'
@@ -267,6 +269,7 @@ export class EditorScene {
   private wallEnds = new Map<string, WallEnds>()
   private buildings = new BuildingCache()
   private roadLayouts = new Map<string, RoadLayout>()
+  private continuedStairs = new Set<string>()
   private previewRoads: THREE.Group[] = []
   private simplifiedRoads = new Set<string>()
   private viewMap = new Map<string, EntityView>()
@@ -779,7 +782,7 @@ export class EditorScene {
 
   private makeObjectGroup(entity: ObjectEntity): { group: THREE.Group; ownGeometry: boolean } {
     const builtin = getModel(entity.modelId)
-    if (builtin) return { group: createModelObject(builtin), ownGeometry: false }
+    if (builtin) return { group: createModelObject(builtin,this.continuedStairs.has(entity.id)), ownGeometry: false }
     const custom = createCustomInstance(entity.modelId)
     if (custom) return { group: custom, ownGeometry: false }
     const group = new THREE.Group()
@@ -830,7 +833,7 @@ export class EditorScene {
     })
     group.updateMatrixWorld(true)
     this.world.add(group)
-    return { entity, group, ownGeometry, shell, bounds: shell && new THREE.Box3().setFromObject(group) }
+    return { entity, group, ownGeometry, shell, bounds: (shell || entity.kind==='object') ? new THREE.Box3().setFromObject(group) : undefined }
   }
 
   private removeView(id: string) {
@@ -924,6 +927,10 @@ export class EditorScene {
       Object.values(prevDoc.entities).some(entity => entity.kind === 'path' && doc.entities[entity.id] !== entity) ||
       Object.values(doc.entities).some(entity => entity.kind === 'path' && prevDoc.entities[entity.id] !== entity)
     if (roadChanged) this.roadLayouts = roadNetwork(Object.values(doc.entities))
+    const priorStairs=this.continuedStairs
+    if (force || prevDoc.levels!==doc.levels || prevDoc.entities!==doc.entities) {
+      this.continuedStairs=stairContinuations(doc)
+    }
     const elevations = new Map(doc.levels.map((level) => [level.id, level.elevation]))
     const movedLevels = new Set(prevDoc.levels.filter((level) => elevations.get(level.id) !== level.elevation).map((l) => l.id))
     const changedWalls = new Set<string>()
@@ -955,8 +962,10 @@ export class EditorScene {
       currentIds.add(id)
       const existing = this.viewMap.get(id)
       const levelMoved = movedLevels.has(entity.levelId)
+      const guardChanged = entity.kind==='object' && priorStairs.has(id)!==this.continuedStairs.has(id)
       const mustRebuild =
         force ||
+        guardChanged ||
         levelMoved ||
         !existing ||
         existing.entity !== entity ||
@@ -964,7 +973,7 @@ export class EditorScene {
           (!this.handleDrag && this.simplifiedRoads.has(id)))) ||
         (entity.kind === 'wall' && changedWalls.has(id))
       if (existing && !mustRebuild) continue
-      if (existing && !force && !levelMoved && existing.entity !== entity) {
+      if (existing && !force && !levelMoved && !guardChanged && existing.entity !== entity) {
         if (this.canFastApply(existing.entity, entity)) {
           this.applyFastTransform(existing, entity)
           continue
@@ -1006,6 +1015,12 @@ export class EditorScene {
       if (session.mode === 'interior') {
         if (entity.kind === 'roof') return false
         if (entity.kind === 'slab') return this.levelElevation(entity.levelId) <= this.activeElevation()
+        // Keep the arriving flight and its guard visible through the current floor.
+        if (entity.kind==='object' && entity.levelId!==active) {
+          const spec=getModel(entity.modelId)?.stairs
+          if (spec) return Math.abs(this.levelElevation(entity.levelId)+(entity.offsetY??0)+
+            spec.rise*objectScale(entity)[1]-this.activeElevation())<=.01
+        }
         return this.entityLevelId(entity) === active
       }
       return !(entity.kind === 'roof' && !state.settings.showRoofs)
@@ -1022,6 +1037,7 @@ export class EditorScene {
     const { calls, triangles } = this.renderer.info.render
     return { views: this.viewMap.size, visibleViews, lodHidden: this.lodHidden.size,
       gpu: this.gpu, drawCalls: calls, triangles, fps: useRuntime.getState().perf.fps,
+      instancedObjects:this.objectInstances.instances,objectBatches:this.objectInstances.draws,
       pixelRatio: this.renderer.getPixelRatio(), msaaSamples: this.linework.samples }
   }
 
@@ -1645,6 +1661,7 @@ export class EditorScene {
   }
 
   private readonly linework = new Linework()
+  private readonly objectInstances = new ObjectInstances()
 
   private readonly proxies: ShellView[] = []
   private readonly batches = new Set<ShellView['batch']>()
@@ -1688,8 +1705,18 @@ export class EditorScene {
       if (this.cutting) this.renderer.clippingPlanes = this.section.planes
       if (!capture && !this.planActive && !this.cutting && this.state.settings.quality !== 'high' &&
         performance.now() - this.lastMotion < 420) this.showDistantBuildings()
+      if(!capture && !this.planActive && !this.cutting) {
+        this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+        for(const {entity,group,bounds} of this.viewMap.values()) {
+          if(entity.kind!=='object' || !getModel(entity.modelId) || entity.id===this.state.selectedId || !group.visible) continue
+          if(bounds && !this.frustum.intersectsBox(bounds) && !this.renderer.shadowMap.needsUpdate) continue
+          this.objectInstances.collect(group)
+        }
+        this.objectInstances.prepare(this.world)
+      }
       this.linework.render(this.renderer, this.scene, camera, this.rig.planLock ? 'plan' : visualStyle, weight, fine, scale)
     } finally {
+      this.objectInstances.restore()
       for (const group of replaced) group.visible = true
       for (const {group} of this.proxies) group.visible = true
       for (const batch of this.batches) batch.hide()
@@ -2177,6 +2204,7 @@ export class EditorScene {
     this.clearDraftGroup()
     this.clearHandleGroup()
     this.buildings.dispose()
+    this.objectInstances.dispose()
     this.linework.dispose()
     this.renderer.dispose()
     useRuntime.setState({ planDimensions: [], interiorId:undefined, transformAxis:undefined })

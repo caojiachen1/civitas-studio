@@ -84,7 +84,7 @@ const aNewel = -DA / 2
 parts.push(cyl(0.025, 0.028, 0.9, RP * Math.cos(aNewel), 0.45, RP * Math.sin(aNewel), C.blackMetal, { mat: 'metal' }, 12))
 parts.push(cyl(0.055, 0.06, 0.025, RP * Math.cos(aNewel), 0.0125, RP * Math.sin(aNewel), C.graphite, { mat: 'metal' }, 14))
 parts.push(sphere(0.032, RP * Math.cos(aNewel), 0.93, RP * Math.sin(aNewel), C.brass, { mat: 'metal' }, 12))
-for (let i = 0; i < STEPS; i++) {
+for (let i = 0; i < STEPS-2; i++) {
   const a = (i + 0.5) * DA
   const x = RP * Math.cos(a)
   const z = RP * Math.sin(a)
@@ -93,9 +93,9 @@ for (let i = 0; i < STEPS; i++) {
   parts.push(cyl(0.03, 0.033, 0.02, x, bottom + 0.01, z, C.brass, { mat: 'metal' }, 10))
 }
 
-// 16 段外扶手：起步柱柱顶 -> 第一根立柱，再逐级相连
+// 外扶手逐级相连，在上层出口前结束。
 parts.push(railSeg(RP * Math.cos(aNewel), 0.9, RP * Math.sin(aNewel), RP * Math.cos(DA / 2), RISE + PH, RP * Math.sin(DA / 2)))
-for (let i = 0; i < STEPS - 1; i++) {
+for (let i = 0; i < STEPS-3; i++) {
   const a0 = (i + 0.5) * DA
   const a1 = (i + 1.5) * DA
   parts.push(railSeg(
@@ -103,14 +103,13 @@ for (let i = 0; i < STEPS - 1; i++) {
     RP * Math.cos(a1), RISE * (i + 2) + PH, RP * Math.sin(a1),
   ))
 }
-parts.push(sphere(0.026, RP * Math.cos((STEPS - 0.5) * DA), TOP + PH + 0.02, RP * Math.sin((STEPS - 0.5) * DA), C.brass, { mat: 'metal' }, 10))
-
 // 2.4m 方形梯口收边
 parts.push(box(2.4, 0.03, 0.08, 0, 0.015, 1.16, C.graphite, { mat: 'metal' }))
 parts.push(box(2.4, 0.03, 0.08, 0, 0.015, -1.16, C.graphite, { mat: 'metal' }))
 parts.push(box(0.08, 0.03, 2.24, 1.16, 0.015, 0, C.graphite, { mat: 'metal' }))
 parts.push(box(0.08, 0.03, 2.24, -1.16, 0.015, 0, C.graphite, { mat: 'metal' }))
 
+parts.push(box(.65,.12,.6,.875,TOP-.06,-.15,C.concrete,{mat:'stone'}))
 export default defineModel({
   id: 'stair-spiral-square',
   name: '方形旋转楼梯',
@@ -119,5 +118,7 @@ export default defineModel({
   footprint: [2.4, 2.4],
   height: 4.2,
   placement: 'indoor',
+  stairs: {rise:RISE*STEPS,risers:STEPS,going:0.6*DA,clearWidth:0.66,
+    opening:{x:0,z:0,w:2.4,d:2.4},walk:[[.6,0,-1.65],...Array.from({length:STEPS},(_,i):[number,number,number]=>[0.6*Math.cos((i+0.5)*DA),RISE*(i+1),0.6*Math.sin((i+0.5)*DA)]),[1.65,TOP,-.117]]},
   parts,
 })

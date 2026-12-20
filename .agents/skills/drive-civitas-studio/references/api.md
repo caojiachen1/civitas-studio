@@ -36,10 +36,12 @@ Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 ## Read
 
 ### `get_scene`
-`{ includeEntities?: boolean, entityLimit?: 1..1000, levelId?, kind?, modelId? }`
+`{ includeEntities?: boolean, includeCirculation?: boolean, entityLimit?: 1..1000, levelId?, kind?, modelId? }`
 Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
 Read `data.interiorViews[]` for `{id,label,modelId}` camera presets on the active level. Each id is a placed entity. This list is independent of entity filters. `data.entityTotal` counts matches before truncation.
-Entity entries: id, kind, levelId, geometry fields, model name; slabs include `holeCount`.
+Entity entries include id, kind, levelId, geometry fields and model name. Slabs include `holeCount`.
+
+`includeCirculation:true` adds an opt-in `data.circulation` geometry audit for catalog stairs and building interiors. Reports include actual rise and target rise, riser, going, clear width, sampled support, wall and model collision, overhead clearance, issues, warnings and failure positions. A null `minimumHeadroom` means the upward probe found no nearby obstruction. This is sampled geometric QA with a 2 m target, without building-code certification. `render.instancedObjects` and `objectBatches` report complete-geometry catalog batches in the last viewport frame.
 
 ### `get_entity`
 `{ id }`

@@ -21,9 +21,9 @@ for (let i = 0; i < STEPS; i++) {
   const top = RISE * (i + 1)
   const front = Z0 - TREAD * i
   const z = front - TREAD / 2
-  // Leave space for the nosing and independent risers. A 4 mm open joint
-  // separates adjacent stone panels, with staggered vertical seams.
-  parts.push(box(STEP_W, top - 0.041, TREAD - 0.031, 0, (top - 0.041)/2, z-0.0155, C.concrete, { mat: 'stone' }))
+  // A continuous concrete core supports the panels and their 4 mm joints.
+  // Finish panels use staggered vertical seams.
+  parts.push(box(STEP_W, top - 0.041, TREAD, 0, (top - 0.041)/2, z, C.concrete, { mat: 'stone' }))
   const panels = 9 + i % 2
   const width = STEP_W/panels
   for (let j = 0; j < panels; j++) {
@@ -53,13 +53,18 @@ for (const side of [-1, 1]) {
 parts.push(box(W, 0.05, 0.12, 0, 0.025, Z0 + 0.06, C.concrete, { mat: 'stone' }))
 parts.push(box(W, 0.05, 0.12, 0, 0.025, Z0 - RUN - 0.06, C.concrete, { mat: 'stone' }))
 
+parts.push(box(11.1,.12,0.15,0,0.9-.06,-1.125,C.concrete,{mat:'stone'}))
 export default defineModel({
   id: 'stair-public',
   name: '广场大台阶',
   category: 'structure',
   tags: ['stairs', 'public steps', 'plaza', '台阶', '广场', '大台阶'],
-  footprint: [12, 2.4],
+  footprint: [12.04, 2.44],
   height: 1.05,
   placement: 'outdoor',
+  stairs:{rise:RISE*STEPS,risers:STEPS,going:TREAD,clearWidth:11.1,parallelRuns:true,
+    opening:{x:0,z:0,w:12,d:2.4},
+    walk:[[0,0,1.65],...Array.from({length:STEPS},(_,i):[number,number,number]=>[0,RISE*(i+1),Z0-TREAD*(i+.5)]),[0,RISE*STEPS,-1.65]],
+  },
   parts,
 })

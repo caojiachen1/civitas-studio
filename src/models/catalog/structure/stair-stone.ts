@@ -56,13 +56,18 @@ for (const z of [-0.9, 0.9]) {
   parts.push(box(STEP_W + WALL_T * 2, 0.04, 0.1, 0, 0.02, z, STONE_DARK, { mat: 'stone' }))
 }
 
+parts.push(box(2.4,.12,.1,0,RISE*STEPS-.06,-.9,C.concrete,{mat:'stone'}))
 export default defineModel({
   id: 'stair-stone',
   name: '户外石阶',
   category: 'structure',
   tags: ['stairs', 'stone steps', 'garden', '石阶', '户外', '景观台阶'],
-  footprint: [3.0, 1.9],
+  footprint: [3.1, 1.96],
   height: 1.13,
   placement: 'outdoor',
+  stairs:{rise:RISE*STEPS,risers:STEPS,going:TREAD,clearWidth:2.4,parallelRuns:true,
+    opening:{x:0,z:0,w:3,d:1.9},
+    walk:[[0,0,1.4],...Array.from({length:STEPS},(_,i):[number,number,number]=>[0,RISE*(i+1),Z0-TREAD*(i+.5)]),[0,RISE*STEPS,-1.4]],
+  },
   parts,
 })

@@ -54,31 +54,25 @@ node scripts/civitas.mjs call build_room '{"roomType":"bedroom","width":6,"depth
 
 ## 1b. Stairs, escalators and floor openings
 
-A stair model on a solid slab is decorative: it has no floor opening above. Place the model, then cut a real opening in the slab above (or all levels above for an elevator):
+Choose the stair by tread rise from `list_models.stairs`. New building templates use `stair-u-storey` at 3.2 m. For 4.6 m public floors, `stair-u-public` provides 280 mm treads in a 3.0 × 5.4 m plan. The legacy `stair-u-full` retains its 2.6 × 4.2 m footprint and 220 mm treads. Its flight and support geometry is repaired, while its compact proportions remain a warning. `fire-escape` has 16 risers, a 2.72 m rise and 825 mm modeled clear width. The escalator has a nominal 4.0 m rise and 23 steps. A 4.6 m floor requires `scaleY:1.15`; its scaled object-based upper opening is about 1.2 × 5.15 m.
 
 ```bash
-# 1) place a full-storey stair (top landing reaches a 4.6 m floor)
-node scripts/civitas.mjs call place_model '{"modelId":"stair-u-full","x":52,"z":33}'
-
-# 2) find its id, then cut the floor above using its exact footprint
-node scripts/civitas.mjs call get_scene '{"includeEntities":true,"kind":"object","modelId":"stair-u-full"}'
+node scripts/civitas.mjs call place_model '{"modelId":"stair-u-public","x":52,"z":33}'
+node scripts/civitas.mjs find --kind object --model stair-u-public
 node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_xxx"}'
+node scripts/civitas.mjs scene --circulation
 ```
 
-`stair-open-double` / `stair-u` are half-storey models: their model height includes railings, so scaling by total height still leaves steps short of the next floor. Use `stair-u-full` for a full 4.6 m storey, or build two half flights with a landing.
+Inspect `circulation.stairs` for height mismatch, unsupported tread centres, missing slab support, wall collision and headroom. Check sample failure positions from a close interior camera, then recapture. `connected:true` describes the sampled geometry. Review warnings and building regulations separately. Escalators are checked in a static pose, so the audit does not verify moving steps or mechanical operation. Old projects keep their saved placement and hole dimensions. Rerun the audit after adjusting an old installation. Spiral models have restricted width and tread depth, and are excluded from the automatic building templates.
 
-For an elevator shaft, place the cab on the lowest level and cut every level above:
+For an elevator shaft, place its cab at the bottom and cut every level above.
 
 ```bash
 node scripts/civitas.mjs call place_model '{"modelId":"elevator-shaft","x":30,"z":33,"scaleY":1.44}'
-node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_xxx","allAbove":true}'
+node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift","allAbove":true}'
 ```
 
-Manual dimensions are allowed (`x/z/width/depth`) but must equal the model footprint exactly; otherwise you get a visible gap. Stair footprint e.g. `stair-open-double` 4.2 × 3.4 m, `elevator-shaft` 2.2 × 2.2 m, `escalator` 1.2 × 7.6 m.
-
-The hole must fit inside one slab. For rotated slabs/openings pass `rot`; for a specific target level pass `levelId`; for a different source level pass `fromLevelId`. In the GUI, select a stair/escalator/elevator and use **楼层洞口 → 在上一层开洞** (elevators also have **贯穿上方所有楼层**). Slabs selected in the Inspector expose/delete their `holes` directly.
-
-When holes or vertical scaling change, the slab mesh is rebuilt (not just moved); screenshots should show the void and the stair reaching the next floor.
+Object-based stair openings use the defined clear opening, leaving a supported rim for guards. Manual rectangles must fit within one slab. Use `levelId` for a target floor and `fromLevelId` for a source floor. After moving a saved stair, review its existing slab holes. Openings are explicit entities and do not follow a stair automatically. The GUI provides clear-opening controls, tread-height alignment and an explicit geometry audit. Audit existing projects before modifying them and preserve their saved files.
 
 ---
 

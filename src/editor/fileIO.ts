@@ -1,4 +1,5 @@
 import { objectScale } from './objectSize'
+import { stairContinuations } from './circulation'
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -332,6 +333,7 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
   const entities = Object.values(doc.entities)
   const joints = wallJoints(entities)
   const roadLayouts = roadNetwork(entities)
+  const continued = stairContinuations(doc)
   const openings = entities.filter((entity): entity is OpeningEntity => entity.kind === 'opening')
   for (const entity of entities) {
     let object: THREE.Object3D | null = null
@@ -351,7 +353,7 @@ export async function buildExportScene(doc: EditorDocument): Promise<THREE.Group
     } else if (entity.kind === 'object') {
       const builtin = getModel(entity.modelId)
       if (builtin) {
-        object = createModelObject(builtin)
+        object = createModelObject(builtin,continued.has(entity.id))
       } else {
         object = createCustomInstance(entity.modelId)
       }

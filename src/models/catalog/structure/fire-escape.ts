@@ -1,11 +1,11 @@
 import { C, box, cyl, defineModel, sphere } from '../../kit'
-import type { Part } from '../../../editor/types'
+import type { Part, Vec3 } from '../../../editor/types'
 
 /*
  * 消防疏散钢梯：两跑各 8 级，踢面 0.17 / 踏面 0.28，半层平台 1.36。
  * 梯宽 0.96，之字形布置。踏板用 3 根细扁钢格栅 + 铜质前缘防滑条近似，
  * 每级都有独立踢板。梯梁贴着踏步前缘斜向布置；6 根外挑钢柱、平台梁、
- * 顶部横梁与斜撑把平台和上跑托住，另设平台护栏和顶部护栏。全黑金属。
+ * 顶部横梁与斜撑把平台和上跑托住，顶部沿两侧收口，留出正面通道。
  */
 const RISE = 0.17
 const TREAD = 0.28
@@ -34,6 +34,11 @@ const upRail = (z: number) => LAND_TOP + 0.9 + (z - ZL0) * (RISE / TREAD)
 // 格栅踏板：3 根扁钢 + 铜前缘 + 踢板
 for (let i = 0; i < STEPS; i++) {
   const top = stepTop(i)
+  // Continuous longitudinal ribs under the transverse grating.
+  for(const dx of [-.42,-.21,0,.21,.42]) {
+    parts.push(box(.022,.035,TREAD,-HALF+dx,top-.0475,lowZ(i),C.graphite,{mat:'metal'}))
+    parts.push(box(.022,.035,TREAD,HALF+dx,LAND_TOP+top-.0475,upZ(i),C.graphite,{mat:'metal'}))
+  }
   for (const dz of [-0.09, 0, 0.09]) {
     parts.push(box(FW - 0.08, 0.03, 0.06, -HALF, top - 0.015, lowZ(i) + dz, C.steel, { mat: 'metal' }))
     parts.push(box(FW - 0.08, 0.03, 0.06, HALF, LAND_TOP + stepTop(i) - 0.015, upZ(i) + dz, C.steel, { mat: 'metal' }))
@@ -114,20 +119,36 @@ for (const [x, base, z] of newels) {
   parts.push(sphere(0.03, x, base + 0.92, z, C.brass, { mat: 'metal' }, 10))
 }
 
-// 顶部护栏：立在上跑末级踏面上，高 1.1
-for (const x of [0.08, 0.52, 0.96]) {
-  parts.push(box(0.05, 1.1, 0.05, x, TOP + 0.55, 1.7, C.blackMetal, { mat: 'metal' }))
+// A flush bearing plate bridges the last grating to the building edge.
+parts.push(box(FW,.06,.72,HALF,TOP-.03,1.94,C.steel,{mat:'metal'}))
+const terminalGuard:Part[]=[]
+const terminalPost=(x:number,z:number)=>terminalGuard.push({shape:'box',size:[.035,.9,.035],pos:[x,TOP+.45,z],color:C.blackMetal,opts:{mat:'metal'}})
+for(const z of Array.from({length:31},(_,i)=>-1.75+i*.13)) {
+  terminalPost(-1.1,z)
+  if(z<=1.5) terminalPost(1.1,z)
 }
-parts.push(box(0.96, 0.06, 0.06, 0.52, TOP + 1.08, 1.7, C.blackMetal, { mat: 'metal' }))
-parts.push(box(0.96, 0.045, 0.045, 0.52, TOP + 0.56, 1.7, C.blackMetal, { mat: 'metal' }))
+for(const x of Array.from({length:7},(_,i)=>-.91+i*.11)) terminalPost(x,2.17)
+for(const x of Array.from({length:2},(_,i)=>1.03+i*.11)) terminalPost(x,2.17)
 
 export default defineModel({
   id: 'fire-escape',
   name: '消防疏散钢梯',
   category: 'structure',
   tags: ['fire escape', 'stairs', 'steel', '消防梯', '疏散楼梯', '钢梯'],
-  footprint: [2.2, 3.6],
+  footprint: [2.28, 4.6],
   height: 3.83,
   placement: 'outdoor',
+  stairs: {rise:TOP,risers:2*STEPS,going:TREAD,clearWidth:.825,parallelRuns:true,
+    opening:{x:0,z:.25,w:2.28,d:3.5},
+    terminalGuard:[
+      ...terminalGuard,
+      {shape:'box',size:[.04,1.02,4],pos:[-1.1,TOP+.51,.25],color:C.blackMetal,opts:{mat:'metal'}},
+      {shape:'box',size:[.04,1.02,3.2],pos:[1.1,TOP+.51,-.15],color:C.blackMetal,opts:{mat:'metal'}},
+      {shape:'box',size:[.84,.05,.05],pos:[-.66,TOP+.92,2.17],color:C.blackMetal,opts:{mat:'metal'}},
+      {shape:'box',size:[.08,.05,.05],pos:[1.1,TOP+.92,2.17],color:C.blackMetal,opts:{mat:'metal'}},
+    ],
+    walk:[[-HALF,0,2.25],...Array.from({length:STEPS},(_,i):Vec3=>[-HALF,stepTop(i),lowZ(i)]),
+      [-HALF,LAND_TOP,-1.12],[HALF,LAND_TOP,-1.12],
+      ...Array.from({length:STEPS},(_,i):Vec3=>[HALF,LAND_TOP+stepTop(i),upZ(i)]),[HALF,TOP,2.25]]},
   parts,
 })

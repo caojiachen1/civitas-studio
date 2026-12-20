@@ -4,6 +4,7 @@ import { getModel, getModelFootprints } from '../models/registry'
 import { detectRooms, type DetectedRoom } from './builders/rooms'
 import { obbOverlap, pointInPolygon } from './geom'
 import { objectOBB, wallOBB } from './validation'
+import { circulationClearances } from './circulation'
 import type {
   BuildingInterior,
   EditorDocument,
@@ -12,6 +13,7 @@ import type {
   OpeningEntity,
   Vec2,
   WallEntity,
+  Level,
 } from './types'
 
 export interface FurnishResult {
@@ -103,7 +105,7 @@ export function furnishLevelEntities(
   entities: Entity[],
   levelId: string,
   floorIndex = 0,
-  options?: { openPlan?: boolean },
+  options?: { openPlan?: boolean; levels?:Level[] },
 ): FurnishResult {
   const walls = entities.filter(
     (entity): entity is WallEntity => entity.kind === 'wall' && entity.levelId === levelId,
@@ -128,6 +130,7 @@ export function furnishLevelEntities(
       return objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity)
     })
   const created: ObjectEntity[] = []
+  const clearance = circulationClearances(entities,levelId,options?.levels)
   let skipped = 0
 
   const ordered = [...rooms].sort((a, b) => b.area - a.area)
@@ -158,6 +161,10 @@ export function furnishLevelEntities(
         continue
       }
       const obb = objectOBB(x, z, item.rot + room.rect.rot, model.footprint[0], model.footprint[1], item.scale ?? 1)
+      if (clearance.some(area=>obbOverlap(obb,area))) {
+        skipped++
+        continue
+      }
       if (!model.noCollide) {
         if (walls.some((wall) => wall.levelId === levelId && obbOverlap(obb, wallOBB(wall), -0.035))) {
           skipped++
@@ -200,7 +207,7 @@ export function furnishInterior(
   const all = Object.values(interior.entities)
   const levels = [...interior.levels].sort((a, b) => a.elevation - b.elevation).slice(0, maxFloors)
   levels.forEach((level, index) => {
-    const furnished = furnishLevelEntities(all, level.id, index, { openPlan: options?.openPlan })
+    const furnished = furnishLevelEntities(all, level.id, index, { openPlan: options?.openPlan,levels:interior.levels })
     result.rooms += furnished.rooms
     result.items += furnished.items
     result.skipped += furnished.skipped
@@ -219,5 +226,5 @@ export function furnishActiveLevel(
   options?: { openPlan?: boolean },
 ): FurnishResult {
   const levelIndex = [...doc.levels].sort((a, b) => a.elevation - b.elevation).findIndex((level) => level.id === levelId)
-  return furnishLevelEntities(Object.values(doc.entities), levelId, Math.max(0, levelIndex), options)
+  return furnishLevelEntities(Object.values(doc.entities), levelId, Math.max(0, levelIndex), {...options,levels:doc.levels})
 }

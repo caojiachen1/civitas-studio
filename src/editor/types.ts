@@ -98,7 +98,23 @@ export interface ModelDef {
   basin?: [number, number, number, number]
   tap?: [number, number, number]
   shadow?: boolean
+  stairs?: StairSpec
   parts: Part[]
+}
+
+// Tread elevations are independent of the model bounding box and its rails.
+export interface StairSpec {
+  rise: number
+  risers: number
+  going: number
+  clearWidth: number
+  /** Straight and parallel runs use local Z for going and X for clear width. */
+  parallelRuns?: boolean
+  /** Guard across the unused half of the upper opening on the last storey. */
+  terminalGuard?: Part[]
+  walk: Vec3[]
+  branches?: Vec3[][]
+  opening: { x: number; z: number; w: number; d: number }
 }
 
 export interface Level {

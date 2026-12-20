@@ -30,7 +30,7 @@ const noseY = (z: number) => RISE + ((z + HALF_RUN) * RISE) / TREAD
 const railY = (z: number) => RAIL_START_Y + ((z + HALF_RUN) * TOTAL_RISE) / RUN
 
 const PLAT_TOP = TOTAL_RISE // 3.2，与最后一级踏面同高
-const PLAT_D = 0.6
+const PLAT_D = 0.65
 const PLAT_Z0 = HALF_RUN
 const PLAT_Z1 = PLAT_Z0 + PLAT_D // 2.1
 const PLAT_W = 1.32
@@ -105,16 +105,21 @@ for (const side of [-1, 1]) {
   parts.push(cyl(0.025, 0.028, 0.9, x, PLAT_TOP + 0.45, PLAT_Z1, C.blackMetal, { mat: 'metal' }, 12))
   parts.push(sphere(0.032, x, PLAT_TOP + 0.93, PLAT_Z1, C.brass, { mat: 'metal' }, 12))
 }
-parts.push(box(POST_X * 2 + 0.07, 0.06, 0.07, 0, PLAT_TOP + 0.9, PLAT_Z1, C.walnut, { mat: 'wood' }))
-parts.push(cyl(POST_R, POST_R, 0.9, 0, PLAT_TOP + 0.45, PLAT_Z1, C.blackMetal, { mat: 'metal' }, 8))
+// The upper exit stays open to the next floor.
+parts.push(box(1.32,0.12,0.65,0,-0.06,-1.825,C.concrete,{mat:'stone'}))
 
 export default defineModel({
   id: 'stair-straight',
   name: '直跑楼梯',
   category: 'structure',
   tags: ['stairs', 'steps', 'handrail', '楼梯', '台阶', '直跑'],
-  footprint: [1.8, 4.3],
+  footprint: [1.8, 4.37],
   height: 4.2,
   placement: 'indoor',
+  stairs: {
+    rise:TOTAL_RISE,risers:STEPS,going:TREAD,clearWidth:1.08,parallelRuns:true,
+    opening:{x:0,z:0,w:1.8,d:4.3},
+    walk:[[0,0,-2.6],[0,0,-1.55],...Array.from({length:STEPS},(_,i):[number,number,number]=>[0,stepTop(i),stepZ(i)]),[0,TOTAL_RISE,1.8],[0,TOTAL_RISE,2.6]],
+  },
   parts,
 })
