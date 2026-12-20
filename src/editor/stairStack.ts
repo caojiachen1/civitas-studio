@@ -3,7 +3,7 @@ import { checkObjectPlacement } from './validation'
 import { adjacentLevel } from './floorLayout'
 import { openingStatus, syncStairOpenings } from './stairOpenings'
 import { stairMetrics } from './circulation'
-import type { EditorDocument, ObjectEntity } from './types'
+import type { EditorDocument, ObjectEntity, Vec2 } from './types'
 
 export interface StairStackRow {
   levelId: string
@@ -21,6 +21,93 @@ export interface StairStackPlan {
   modelId: string
   rows: StairStackRow[]
   error?: string
+}
+
+export interface StairFloorSnap {
+  candidate: ObjectEntity
+  reference: ObjectEntity
+  distance: number
+  referenceDirection: [Vec2, Vec2]
+  upDirection: [Vec2, Vec2]
+}
+
+export interface StairFloorReference {
+  entity: ObjectEntity
+  distance: number
+  upDirection: [Vec2, Vec2]
+}
+
+function stairUpDirection(entity: ObjectEntity, modelId: string): [Vec2, Vec2] {
+  const walk = getModel(modelId)?.stairs?.walk
+  const start = walk?.[0]
+  const next = start && walk?.find(point => point[1] > start[1] + 1e-6)
+  if (!start || !next) return [[entity.x, entity.z], [entity.x, entity.z - 0.9]]
+  const sx = entity.scale * (entity.scaleX ?? 1)
+  const sz = entity.scale * (entity.scaleZ ?? 1)
+  const dx = (next[0] - start[0]) * sx
+  const dz = (next[2] - start[2]) * sz
+  const c = Math.cos(entity.rot), s = Math.sin(entity.rot)
+  const worldX = dx * c + dz * s
+  const worldZ = -dx * s + dz * c
+  const length = Math.hypot(worldX, worldZ) || 1
+  const origin: Vec2 = [entity.x + start[0] * sx * c + start[2] * sz * s,
+    entity.z - start[0] * sx * s + start[2] * sz * c]
+  return [origin, [origin[0] + worldX / length * 0.9, origin[1] + worldZ / length * 0.9]]
+}
+
+function footprintDistance(raw: Vec2, entity: ObjectEntity, footprint: Vec2) {
+  const dx = raw[0] - entity.x, dz = raw[1] - entity.z
+  const c = Math.cos(entity.rot), s = Math.sin(entity.rot)
+  const localX = dx * c - dz * s
+  const localZ = dx * s + dz * c
+  const halfWidth = footprint[0] * Math.abs(entity.scale * (entity.scaleX ?? 1)) / 2
+  const halfDepth = footprint[1] * Math.abs(entity.scale * (entity.scaleZ ?? 1)) / 2
+  return Math.hypot(Math.max(Math.abs(localX) - halfWidth, 0), Math.max(Math.abs(localZ) - halfDepth, 0))
+}
+
+/** Find the nearest matching stair on the immediately lower floor by footprint distance. */
+export function stairFloorReference(doc: EditorDocument, modelId: string, levelId: string, raw: Vec2): StairFloorReference | null {
+  const model = getModel(modelId)
+  const lower = adjacentLevel(doc.levels, levelId, -1)
+  if (!model?.stairs || !lower) return null
+  let reference: StairFloorReference | null = null
+  for (const entity of Object.values(doc.entities)) {
+    if (entity.kind !== 'object' || entity.levelId !== lower.id || entity.modelId !== modelId) continue
+    const distance = footprintDistance(raw, entity, model.footprint)
+    if (!reference || distance < reference.distance ||
+      (distance === reference.distance && entity.id.localeCompare(reference.entity.id) < 0)) {
+      reference = { entity, distance, upDirection: stairUpDirection(entity, modelId) }
+    }
+  }
+  return reference
+}
+
+/** Snap a stair placement on the active floor to the nearest matching stair below. */
+export function stairFloorSnap(doc: EditorDocument, modelId: string, levelId: string, raw: Vec2, radius: number,
+  rotationOffset = 0): StairFloorSnap | null {
+  const model = getModel(modelId)
+  const active = doc.levels.find(level => level.id === levelId)
+  if (!model?.stairs || !active || !Number.isFinite(radius) || radius <= 0 || !Number.isFinite(rotationOffset)) return null
+  const match = stairFloorReference(doc, modelId, levelId, raw)
+  if (!match || match.distance > radius) return null
+  const { entity: reference } = match
+  const upper = adjacentLevel(doc.levels, levelId, 1)
+  const offsetY = 0
+  const scaleY = upper
+    ? (upper.elevation - active.elevation) / (model.stairs.rise * reference.scale)
+    : (reference.scaleY ?? 1)
+  if (!Number.isFinite(scaleY) || scaleY <= 0) return null
+  const candidate: ObjectEntity = {
+    ...reference,
+    id: `stair-floor-preview-${levelId}`,
+    levelId,
+    rot: reference.rot + rotationOffset,
+    scaleY,
+    offsetY,
+    autoOpening: true,
+  }
+  return { candidate, reference, distance: match.distance, referenceDirection: match.upDirection,
+    upDirection: stairUpDirection(candidate, modelId) }
 }
 
 /** Plan one same-position stair flight between every adjacent pair of floors. */

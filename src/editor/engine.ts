@@ -2,6 +2,7 @@ import { BuildingCache, type ShellView } from './buildingCache'
 import { ObjectInstances } from './objectInstances'
 import { stairContinuations } from './circulation'
 import { canLinkStair, openingStatus } from './stairOpenings'
+import { stairFloorReference, stairFloorSnap, type StairFloorSnap } from './stairStack'
 import { nearestRoadPoint, roadNetwork, type RoadLayout } from './roadNetwork'
 import { relationalPathPoint, relationalRectCorner, relationalWallPoint } from './relationalSnap'
 import { cyclesPacket, type RenderOptions } from './cycles'
@@ -167,6 +168,11 @@ interface ObjectPreview {
   x: number
   z: number
   rot: number
+  scale: number
+  scaleX?: number
+  scaleY?: number
+  scaleZ?: number
+  stairSnap?: StairFloorSnap
   valid: boolean
   reason: string
 }
@@ -536,6 +542,8 @@ export class EditorScene {
     this.tcPendingEntityId = null
     if (!entity || !object || !pendingId || entity.id !== pendingId) return
     if (entity.kind === 'opening') return
+    this.snapLabel = ''
+    this.hideSnapMarker()
     if (entity.kind === 'slab' || entity.kind === 'building') {
       object.position.y = this.levelElevation(entity.levelId)
     } else if (entity.kind === 'roof') {
@@ -543,7 +551,22 @@ export class EditorScene {
     } else if (entity.kind !== 'object') {
       return
     }
-    if (!this.shiftDown && (entity.kind === 'object' || entity.kind === 'building' || entity.kind === 'slab' || entity.kind === 'roof')) {
+    let stairSnap: StairFloorSnap | null = null
+    if (!this.shiftDown && this.planActive && this.transformMode === 'translate' && entity.kind === 'object' &&
+        getModel(entity.modelId)?.stairs) {
+      stairSnap = stairFloorSnap(this.state.doc, entity.modelId, entity.levelId,
+        [object.position.x, object.position.z], Math.max(this.snapRadius, 0.25))
+      if (stairSnap) {
+        object.position.x = stairSnap.candidate.x
+        object.position.z = stairSnap.candidate.z
+        object.position.y = this.levelElevation(entity.levelId) + (stairSnap.candidate.offsetY ?? 0)
+        object.rotation.y = stairSnap.candidate.rot
+        object.scale.set(...objectScale(stairSnap.candidate))
+        this.snapLabel = '吸附到下层同型号楼梯 · 位置、方向和层高已对齐'
+        this.showSnapMarker([object.position.x, object.position.z], true)
+      }
+    }
+    if (!stairSnap && !this.shiftDown && (entity.kind === 'object' || entity.kind === 'building' || entity.kind === 'slab' || entity.kind === 'roof')) {
       const levelId = entity.levelId
       const others = Object.values(this.state.doc.entities).filter(item => item.id !== entity.id)
       const relational = relationalWallPoint([object.position.x, object.position.z], undefined, others, levelId, this.snapRadius * 1.15)
@@ -559,9 +582,13 @@ export class EditorScene {
       {
         ...(entity.kind === 'object' && this.transformMode === 'translate' && !this.planActive && this.transformControls.axis?.includes('Y')
           ? {offsetY: round3(object.position.y - this.levelElevation(entity.levelId))} : {}),
+        ...(stairSnap ? {offsetY: stairSnap.candidate.offsetY ?? 0} : {}),
+        ...(stairSnap ? { scale: stairSnap.candidate.scale, scaleX: stairSnap.candidate.scaleX,
+          scaleY: stairSnap.candidate.scaleY, scaleZ: stairSnap.candidate.scaleZ } : {}),
         x: this.transformMode === 'rotate' ? entity.x : round3(object.position.x),
         z: this.transformMode === 'rotate' ? entity.z : round3(object.position.z),
-        rot: this.transformMode === 'translate' ? entity.rot : Math.atan2(object.matrix.elements[8], object.matrix.elements[10]),
+        rot: this.transformMode === 'translate' ? stairSnap?.candidate.rot ?? entity.rot
+          : Math.atan2(object.matrix.elements[8], object.matrix.elements[10]),
       },
       false,
       true,
@@ -629,6 +656,9 @@ export class EditorScene {
     this.dragStart = null
     this.tcMoved = false
     this.markShadowDirty()
+    this.snapLabel = ''
+    this.hideSnapMarker()
+    this.publishHint()
     window.requestAnimationFrame(() => this.refreshSelection())
   }
 
@@ -1626,9 +1656,11 @@ export class EditorScene {
         break
       case 'object': {
         const model = getModel(s.activeModelId)
-        this.baseHint = model
-          ? `左键放置「${model.name}」 · R 旋转 · Shift 暂时关闭吸附 · Esc 退出`
-          : '从左侧组件库选择要放置的构件'
+        this.baseHint = model?.stairs && s.settings.planMode
+          ? `放置「${model.name}」时靠近下层楼梯轮廓可吸附位置和层高 · 方向继承下层，R 旋转 15° · Shift 关闭吸附`
+          : model
+            ? `左键放置「${model.name}」 · R 旋转 · Shift 暂时关闭吸附 · Esc 退出`
+            : '从左侧组件库选择要放置的构件'
         break
       }
       case 'building': {
@@ -1837,6 +1869,23 @@ export class EditorScene {
       rectangle: clean ? null : this.slabDrag ?? this.planDrag ?? this.fixedRoom,
       measurement: clean ? null : this.measurement,
       opening: clean ? null : this.openingPreview,
+      stairReference: !clean ? (() => {
+        const selected = this.selectedEntity()
+        const preview = this.objectPreview
+        const selectedStair = selected?.kind === 'object' && getModel(selected.modelId)?.stairs ? selected : null
+        const modelId = preview?.modelId ?? (this.state.tool === 'object' ? this.state.activeModelId : selectedStair?.modelId)
+        const levelId = preview ? this.state.doc.activeLevelId : selectedStair?.levelId
+        const point: Vec2 | null = preview ? [preview.x, preview.z]
+          : selectedStair ? [this.transformControls.object?.position.x ?? selectedStair.x,
+            this.transformControls.object?.position.z ?? selectedStair.z]
+            : this.hasPointer ? [pos.x, pos.z] : null
+        if (!modelId || !levelId || !point || !getModel(modelId)?.stairs) return undefined
+        const reference = stairFloorReference(this.state.doc, modelId, levelId, point)
+        if (!reference) return undefined
+        const snapped = preview?.stairSnap?.reference.id === reference.entity.id
+        return { entity: reference.entity, referenceDirection: reference.upDirection,
+          upDirection: snapped ? preview!.stairSnap!.upDirection : undefined, snapped, disabled: this.shiftDown }
+      })() : undefined,
       snap: !clean && this.snapMarker.visible ? [pos.x, pos.z] : undefined,
       invalid: Boolean(this.invalidReason),
     })
@@ -2554,11 +2603,23 @@ export class EditorScene {
   private computeObjectSnap(
     raw: Vec2,
     model: ModelDef,
-  ): { x: number; z: number; rot: number; label: string } {
+  ): { x: number; z: number; rot: number; label: string; stairSnap?: StairFloorSnap } {
     let x = raw[0]
     let z = raw[1]
     let rot = this.placementRotation
     let label = ''
+    const stairSnap = this.planActive && !this.shiftDown
+      ? stairFloorSnap(this.state.doc, model.id, this.state.doc.activeLevelId, raw, Math.max(this.snapRadius, 0.25), this.placementRotation)
+      : null
+    if (stairSnap) {
+      return {
+        x: stairSnap.candidate.x,
+        z: stairSnap.candidate.z,
+        rot: stairSnap.candidate.rot,
+        label: '吸附到下层同型号楼梯 · 位置、方向和层高已对齐',
+        stairSnap,
+      }
+    }
     if (!this.shiftDown && model.wallAlign) {
       const walls = this.wallsOnActiveLevel()
       const hit = nearestPointOnWalls(raw[0], raw[1], walls, 0.9)
@@ -2621,17 +2682,18 @@ export class EditorScene {
     return {x,z,rot,offsetY,supported,label:'台面 · ' + formatLength(offsetY, this.state.settings.lengthUnit)}
   }
 
-  private validateObject(model: ModelDef, x: number, z: number, rot: number, levelId: string, offsetY: number) {
+  private validateObject(model: ModelDef, x: number, z: number, rot: number, levelId: string, offsetY: number,
+    shape: Partial<Pick<ObjectEntity, 'scale' | 'scaleX' | 'scaleY' | 'scaleZ'>> = {}) {
     return checkObjectPlacement(
       model,
       x,
       z,
       rot,
-      1,
+      shape.scale ?? 1,
       levelId,
       Object.values(this.state.doc.entities),
       this.footprints,
-      undefined, {offsetY},
+      undefined, { ...shape, offsetY },
     )
   }
 
@@ -2699,7 +2761,8 @@ export class EditorScene {
     }
   }
 
-  private buildObjectGhost(model: ModelDef, x: number, z: number, rot: number, valid: boolean, offsetY: number) {
+  private buildObjectGhost(model: ModelDef, x: number, z: number, rot: number, valid: boolean, offsetY: number,
+    shape: Partial<Pick<ObjectEntity, 'scale' | 'scaleX' | 'scaleY' | 'scaleZ'>> = {}) {
     const key = `object|${model.id}|${valid}`
     if (this.ghostKey !== key) {
       const temp: ObjectEntity = {
@@ -2710,7 +2773,10 @@ export class EditorScene {
         x,
         z,
         rot,
-        scale: 1,
+        scale: shape.scale ?? 1,
+        scaleX: shape.scaleX,
+        scaleY: shape.scaleY,
+        scaleZ: shape.scaleZ,
       }
       const created = this.makeObjectGroup(temp)
       applyGhost(created.group, valid)
@@ -2720,6 +2786,8 @@ export class EditorScene {
     if (!group) return
     group.position.set(x, this.activeElevation() + offsetY, z)
     group.rotation.y = rot
+    group.scale.set(...objectScale({ scale: shape.scale ?? 1, scaleX: shape.scaleX, scaleY: shape.scaleY,
+      scaleZ: shape.scaleZ }))
   }
 
   private buildWallGhost(a: Vec2, b: Vec2, valid: boolean) {
@@ -2940,11 +3008,13 @@ export class EditorScene {
       this.hideSnapMarker()
       return
     }
-    const offsetY = support?.offsetY ?? 0
     const snapped = support ?? this.computeObjectSnap([ground.x, ground.z], model)
+    const stairSnap = 'stairSnap' in snapped ? snapped.stairSnap : undefined
+    const shape = stairSnap?.candidate
+    const offsetY = shape?.offsetY ?? support?.offsetY ?? 0
     this.snapLabel = snapped.label
     const check = support && !support.supported ? {valid: false, reason: '物件超出台面或覆盖水槽'} :
-      this.validateObject(model, snapped.x, snapped.z, snapped.rot, this.state.doc.activeLevelId, offsetY)
+      this.validateObject(model, snapped.x, snapped.z, snapped.rot, this.state.doc.activeLevelId, offsetY, shape)
     this.invalidReason = check.valid ? '' : check.reason
     this.objectPreview = {
       offsetY,
@@ -2952,12 +3022,17 @@ export class EditorScene {
       x: snapped.x,
       z: snapped.z,
       rot: snapped.rot,
+      scale: shape?.scale ?? 1,
+      scaleX: shape?.scaleX,
+      scaleY: shape?.scaleY,
+      scaleZ: shape?.scaleZ,
+      stairSnap,
       valid: check.valid,
       reason: check.reason,
     }
     this.showSnapMarker([snapped.x, snapped.z], check.valid)
     this.snapMarker.position.y += offsetY
-    this.buildObjectGhost(model, snapped.x, snapped.z, snapped.rot, check.valid, offsetY)
+    this.buildObjectGhost(model, snapped.x, snapped.z, snapped.rot, check.valid, offsetY, shape)
     this.publishHint()
   }
 
@@ -3514,7 +3589,11 @@ export class EditorScene {
       x: preview.x,
       z: preview.z,
       rot: preview.rot,
-      scale: 1,
+      scale: preview.scale,
+      scaleX: preview.scaleX,
+      scaleY: preview.scaleY,
+      scaleZ: preview.scaleZ,
+      autoOpening: preview.stairSnap ? true : undefined,
     }
     useEditor.getState().addEntity(entity, true)
     const status = openingStatus(useEditor.getState().doc, entity)

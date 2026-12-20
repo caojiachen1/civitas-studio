@@ -20,8 +20,8 @@ const { checkWallPlacement, checkWallEdit, checkOpeningPlacement } = await load(
 const { checkSlabHoles, moveSlabHoles } = await load('editor/builders/slabs')
 const { buildRoof, roofRise } = await load('editor/builders/roofs')
 const { cutFloorOpening } = await load('editor/slabHoles')
-const { openingStatus } = await load('editor/stairOpenings')
-const { previewStairStack } = await load('editor/stairStack')
+const { openingStatus, syncStairOpenings } = await load('editor/stairOpenings')
+const { previewStairStack, stairFloorReference, stairFloorSnap } = await load('editor/stairStack')
 const { containsPanel, panelsIntersect } = await load('editor/floorLayout')
 const { createBuildingEntity, interiorToWorld, worldToInterior } = await load('editor/buildings')
 const { createPlanRoom, completeLevelRooms, planPlacementError } = await load('editor/plan')
@@ -412,6 +412,59 @@ test('stair stack preview aligns matching flights and applies height-specific sc
   assert.deepEqual(get().doc, before)
   get().redo()
   assert.deepEqual(get().doc, after)
+})
+
+test('plan stair snapping works across the lower stair footprint and fits the active-to-upper floor rise', () => {
+  const doc = stairStackDocument({ middleStair: false })
+  const snap = stairFloorSnap(doc, 'stair-u-storey', 'stack-2', [1.4, -0.3], 0.3)
+  assert.ok(snap)
+  assert.equal(snap.reference.id, 'stack-stair-1')
+  assert.equal(snap.candidate.levelId, 'stack-2')
+  near(snap.candidate.x, 1.237)
+  near(snap.candidate.z, -0.458)
+  near(snap.candidate.rot, 0.37)
+  near(snap.candidate.scale, 1.1)
+  near(snap.candidate.scaleX, 1.04)
+  near(snap.candidate.scaleZ, 0.96)
+  near(snap.candidate.offsetY, 0)
+  near(snap.candidate.scale * snap.candidate.scaleY * getModel('stair-u-storey').stairs.rise, 3.6)
+  assert.ok(snap.referenceDirection[0].some((value, index) => Math.abs(value - snap.referenceDirection[1][index]) > 0.1))
+  assert.deepEqual(snap.upDirection, snap.referenceDirection)
+  const openingDoc = structuredClone(doc)
+  openingDoc.entities[snap.candidate.id] = snap.candidate
+  syncStairOpenings(openingDoc, [snap.candidate])
+  assert.equal(openingStatus(openingDoc, snap.candidate).pending, false)
+})
+
+test('plan stair snapping uses only matching stairs on the immediately lower floor and the footprint edge', () => {
+  const doc = stairStackDocument({ middleStair: false })
+  assert.equal(stairFloorSnap(doc, 'fire-escape', 'stack-2', [1.237, -0.458], 0.3), null)
+  assert.ok(stairFloorSnap(doc, 'stair-u-storey', 'stack-2', [2, -0.458], 0.3))
+  assert.equal(stairFloorSnap(doc, 'stair-u-storey', 'stack-2', [4.5, -0.458], 0.3), null)
+  assert.equal(stairFloorSnap(doc, 'stair-u-storey', 'stack-1', [1.237, -0.458], 0.3), null)
+  assert.equal(stairFloorReference(doc, 'stair-u-storey', 'stack-1', [1.237, -0.458]), null)
+})
+
+test('plan stair snapping can deliberately rotate away from the inherited lower-floor direction', () => {
+  const doc = stairStackDocument({ middleStair: false })
+  const snap = stairFloorSnap(doc, 'stair-u-storey', 'stack-2', [1.237, -0.458], 0.25, Math.PI)
+  assert.ok(snap)
+  near(snap.candidate.rot, 0.37 + Math.PI)
+  const up = [snap.upDirection[1][0] - snap.upDirection[0][0], snap.upDirection[1][1] - snap.upDirection[0][1]]
+  const reference = [snap.referenceDirection[1][0] - snap.referenceDirection[0][0],
+    snap.referenceDirection[1][1] - snap.referenceDirection[0][1]]
+  assert.ok(up[0] * reference[0] + up[1] * reference[1] < -0.8)
+})
+
+test('plan stair snap still inherits plan geometry on a top floor with no upper level yet', () => {
+  const doc = stairStackDocument()
+  const snap = stairFloorSnap(doc, 'stair-u-storey', 'stack-3', [3.2, -0.458], 0.25)
+  assert.ok(snap)
+  assert.equal(snap.reference.id, 'stack-stair-2')
+  near(snap.candidate.x, snap.reference.x)
+  near(snap.candidate.z, snap.reference.z)
+  near(snap.candidate.scaleY, snap.reference.scaleY ?? 1)
+  near(snap.candidate.offsetY, 0)
 })
 
 test('stair stack creates missing levels and previews blockers without replacing other stair types', () => {

@@ -1,9 +1,11 @@
 import type { Vector3 } from 'three'
 import type { EditorState } from './store'
 import type { CameraRig } from './cameraRig'
-import { windowPaneCount, type OpeningEntity, type Vec2, type WallEntity } from './types'
+import { windowPaneCount, type ObjectEntity, type OpeningEntity, type Vec2, type WallEntity } from './types'
 import { wallJoints, type WallEnds } from './wallJoints'
 import { planCorners } from './planSize'
+import { objectScale } from './objectSize'
+import { getModel } from '../models/registry'
 import { levelRooms } from './builders/rooms'
 import { dist2, pointInPolygon, polygonCentroid } from './geom'
 import { formatLength, type DimensionField, type DimensionTarget } from './precision'
@@ -15,6 +17,7 @@ interface DrawingPreview {
   rectangle?: { start: Vec2; current: Vec2 } | null
   measurement?: { start: Vec2; current: Vec2 } | null
   opening?: { wallId: string; offset: number; width: number; valid: boolean } | null
+  stairReference?: { entity: ObjectEntity; referenceDirection: [Vec2, Vec2]; upDirection?: [Vec2, Vec2]; snapped: boolean; disabled: boolean }
   snap?: Vec2
   invalid: boolean
 }
@@ -319,6 +322,64 @@ export class PlanDrawing {
         ctx.fillRect(x-2.5, y-2.5, 5, 5)
       }
       ctx.restore()
+    }
+    const drawStairArrow = (from: Vec2, to: Vec2, color: string, caption: string, offset = 0) => {
+      const [rawX, rawY] = px(from), [rawTx, rawTy] = px(to)
+      const screenLength = Math.hypot(rawTx - rawX, rawTy - rawY) || 1
+      const ox = -(rawTy - rawY) / screenLength * offset
+      const oy = (rawTx - rawX) / screenLength * offset
+      const x = rawX + ox, y = rawY + oy, tx = rawTx + ox, ty = rawTy + oy
+      const angle = Math.atan2(ty - y, tx - x)
+      ctx.save()
+      ctx.strokeStyle = color
+      ctx.fillStyle = color
+      ctx.lineWidth = 2
+      ctx.setLineDash([])
+      line(x, y, tx, ty)
+      ctx.beginPath()
+      ctx.moveTo(tx, ty)
+      ctx.lineTo(tx - 8 * Math.cos(angle - Math.PI / 6), ty - 8 * Math.sin(angle - Math.PI / 6))
+      ctx.lineTo(tx - 8 * Math.cos(angle + Math.PI / 6), ty - 8 * Math.sin(angle + Math.PI / 6))
+      ctx.closePath()
+      ctx.fill()
+      label(caption, tx, ty - 13, color)
+      ctx.restore()
+    }
+    for (const entity of Object.values(doc.entities)) {
+      if (entity.kind !== 'object' || entity.levelId !== doc.activeLevelId) continue
+      const model = getModel(entity.modelId)
+      const start = model?.stairs?.walk[0]
+      const next = start && model?.stairs?.walk.find(point => point[1] > start[1] + 1e-6)
+      if (!model?.stairs || !start || !next) continue
+      const [sx,,sz] = objectScale(entity)
+      const c = Math.cos(entity.rot), s = Math.sin(entity.rot)
+      const dx = (next[0] - start[0]) * sx, dz = (next[2] - start[2]) * sz
+      const vx = dx * c + dz * s, vz = -dx * s + dz * c
+      const length = Math.hypot(vx, vz) || 1
+      const from: Vec2 = [entity.x + start[0] * sx * c + start[2] * sz * s,
+        entity.z - start[0] * sx * s + start[2] * sz * c]
+      const to: Vec2 = [from[0] + vx / length * 0.9, from[1] + vz / length * 0.9]
+      drawStairArrow(from, to, entity.id === selectedId ? '#ffffff' : '#e4e4e4', '上行')
+    }
+    if (!preview.clean && preview.stairReference) {
+      const { entity, referenceDirection, upDirection, snapped, disabled } = preview.stairReference
+      const referenceCorners = planCorners(doc, entity)
+      if (referenceCorners) {
+        ctx.save()
+        ctx.beginPath()
+        referenceCorners.forEach((point, index) => index ? ctx.lineTo(...px(point)) : ctx.moveTo(...px(point)))
+        ctx.closePath()
+        ctx.strokeStyle = '#bdbdbd'
+        ctx.lineWidth = 2
+        ctx.setLineDash([7, 5])
+        ctx.stroke()
+        ctx.setLineDash([])
+        label(snapped ? '下层楼梯参考 · 已吸附' : disabled ? '下层楼梯参考 · Shift 已暂停吸附'
+          : '下层楼梯参考 · 靠近轮廓可吸附', ...px([entity.x, entity.z]), '#e5e5e5')
+        ctx.restore()
+      }
+      drawStairArrow(referenceDirection[0], referenceDirection[1], '#bdbdbd', '下层上行', -4)
+      if (upDirection) drawStairArrow(upDirection[0], upDirection[1], '#ffffff', '预览上行', 4)
     }
     if (!preview.clean && settings.showDimensions) {
       for (const room of selected || preview.start || preview.rectangle ? [] : this.rooms) {
