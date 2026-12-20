@@ -26,6 +26,7 @@ import { exportSceneToFile, importModelFromFile, openProjectFromFile, saveProjec
 import { RenderDialog } from './RenderDialog'
 import { IconButton } from './common'
 import { useAi } from '../ai/store'
+import { placeFloor } from './floorActions'
 
 const EXPORT_OPTIONS: { format: ExportFormat; label: string; hint: string }[] = [
   { format: 'glb', label: 'GLB', hint: '推荐 · 单文件、包含材质' },
@@ -44,7 +45,6 @@ export function Topbar() {
   const canRedo = useEditor((state) => state.future.length > 0)
   const setProjectName = useEditor((state) => state.setProjectName)
   const setActiveLevel = useEditor((state) => state.setActiveLevel)
-  const addLevel = useEditor((state) => state.addLevel)
   const patchSettings = useEditor((state) => state.patchSettings)
   const undo = useEditor((state) => state.undo)
   const redo = useEditor((state) => state.redo)
@@ -159,9 +159,10 @@ export function Topbar() {
         <button
           type="button"
           className="mini-level-add"
-          title="新增楼层"
+          title="在顶层上方新增楼层，沿用楼板轮廓并自动开楼梯洞"
+          aria-label="新增楼层"
           data-automation-id="topbar-add-level"
-          onClick={() => addLevel()}
+          onClick={() => placeFloor('add')}
         >
           <Plus size={13} />
         </button>

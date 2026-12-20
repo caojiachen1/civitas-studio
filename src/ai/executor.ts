@@ -285,14 +285,12 @@ function applyAction(action: AiAction): Outcome {
     case 'add_vegetation':
       return addVegetation(action)
     case 'add_level': {
-      const before = useEditor.getState().doc.levels.length
-      useEditor.getState().addLevel(false)
-      const count = useEditor.getState().doc.levels.length
+      const result = useEditor.getState().addLevel(false, action.inheritSlabs)
       return {
-        notes: [`新增楼层（当前共 ${count} 层）`],
-        warnings: [],
-        created: [],
-        changed: count !== before,
+        notes: [result.message],
+        warnings: result.warning ? [result.message] : [],
+        created: result.slabs,
+        changed: true,
       }
     }
     case 'set_active_level': {

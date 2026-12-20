@@ -243,6 +243,7 @@ export function createTemplateInterior(
   const stairX = template.glassy ? 0 : -halfW/2
   const stairZ = template.glassy ? -0.55 : -halfD+2.55
   const stairDef = getModel(template.stairModel)
+  let previousStair: ObjectEntity | undefined
 
   for (let floor = 0; floor < floors; floor++) {
     const level = levels[floor]
@@ -286,9 +287,9 @@ export function createTemplateInterior(
       thickness: 0.2,
       style: template.slabStyle,
     }
-    if (floor > 0 && stairDef?.stairs) {
-      const opening = stairOpening({x:stairX,z:stairZ,rot:0,scale:template.stairScale},stairDef)
-      slab.holes = [{id:bid('stairwell'),...opening}]
+    if (previousStair && stairDef?.stairs) {
+      const opening = stairOpening(previousStair, stairDef)
+      slab.holes = [{id:bid('stairwell'), stairId:previousStair.id, ...opening}]
     }
     entities.push(slab)
 
@@ -352,6 +353,7 @@ export function createTemplateInterior(
         scale: template.stairScale,
       }
       entities.push(stair)
+      previousStair = stair
     }
 
     if (floor === floors - 1) {

@@ -55,6 +55,8 @@ import { CatalogPanel } from './CatalogPanel'
 import { NumberField, Section, Segmented, Slider, Swatch, Toggle } from './common'
 import type { PanelId } from './panels'
 import { ROOF_FINISH_LABELS } from './labels'
+import { placeFloor } from './floorActions'
+import { adjacentLevel } from '../editor/floorLayout'
 
 const FINISHES: { id: RoofFinish; color: string }[] = [
   { id: 'terracotta', color: '#a75f46' },
@@ -292,10 +294,20 @@ function LevelRow({ levelId }: { levelId: string }) {
   )
 }
 
+function FillFromBelow() {
+  const below = useEditor(s => adjacentLevel(s.doc.levels, s.doc.activeLevelId, -1))
+  return (
+    <button type="button" className="soft-button" data-automation-id="level-fill-below"
+      title={below ? `沿${below.name}的轮廓补齐当前层楼板，已有楼板不会被覆盖` : '当前层下方没有楼层'}
+      disabled={!below} onClick={() => placeFloor('fill')}>
+      <Layers size={14} /> 沿下层铺板
+    </button>
+  )
+}
+
 function SelectPanel() {
   const settings = useEditor((state) => state.settings)
   const patchSettings = useEditor((state) => state.patchSettings)
-  const addLevel = useEditor((state) => state.addLevel)
   const levels = useEditor((state) => state.doc.levels)
   const selectedId = useEditor((state) => state.selectedId)
   const level = useEditor((state) => state.doc.levels.find((item) => item.id === state.doc.activeLevelId))
@@ -370,7 +382,7 @@ function SelectPanel() {
       <Section
         title="楼层"
         aside={
-          <button type="button" className="text-button" data-automation-id="level-add" onClick={() => addLevel()}>
+          <button type="button" className="text-button" data-automation-id="level-add" onClick={() => placeFloor('add')}>
             <Plus size={13} /> 新增楼层
           </button>
         }
@@ -382,6 +394,13 @@ function SelectPanel() {
         </div>
         {level && <NumberField key={level.id} label="当前层标高" value={level.elevation} suffix="m" min={-20} max={300} step={0.01}
           onChange={(elevation) => updateLevel(level.id, { elevation })} />}
+        <div className="button-row">
+          <FillFromBelow />
+          <button type="button" className="soft-button" data-automation-id="level-add-blank" onClick={() => placeFloor('blank')}>
+            <Plus size={14} /> 新增空白层
+          </button>
+        </div>
+        <p className="micro-hint">新增楼层沿用顶层轮廓，自动铺板、开楼梯洞。要带上墙和门窗，点楼层旁的复制按钮。</p>
         <Toggle
           checked={settings.isolateLevel}
           onChange={(value) => patchSettings({ isolateLevel: value })}
@@ -1262,6 +1281,8 @@ function SlabPanel() {
         icon={Layers}
         onClick={() => setTool('slab')}
       />
+      <div className="button-row"><FillFromBelow /></div>
+      <p className="micro-hint">按下层位置、尺寸和旋转角补板。已有楼板可在属性中对齐下层。</p>
       <Section title="面层材质">
         <div className="slab-style-grid">
           {SLAB_STYLES.map((style) => (

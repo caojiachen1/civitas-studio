@@ -106,6 +106,10 @@ Limits: 24 actions per plan, ~600 created entities, whole plan rolls back on any
 
 New building templates generate complete 3.2 m double-flight stairs and real openings. Catalog placement is independent. Place a stair, then call `cut_floor_opening` for the slab above. Elevator shafts can use `allAbove:true`.
 
+For ordinary floors, the top-bar **+** and left-panel **新增楼层** inherit the top level’s non-deck slab positions, rotations, sizes, thicknesses and materials. If there is no slab, a closed orthogonal wall loop provides its footprint. Height follows the dominant wall height. Use **沿下层铺板** to fill a blank level without replacing existing boards, **新增空白层** to make an intentionally empty level, or the level-row copy button to also copy walls, doors and windows. Matching roofs move above the new floor and can be revealed with the roof toggle.
+
+Compatible catalog stairs link to the first slab above when their rise matches the adjacent storey and the full clear opening fits inside a single slab. The automatic opening updates when a stair is placed or edited, when a slab or level elevation changes, and through undo and redo. A pending status explains cases with no upper slab, a mismatched rise or a cross-panel opening. Manual holes remain independent. Set `autoOpening:false` on `update_entity` to disable a stair link. The Inspector provides **自动在上层开洞**, **踏步对齐上层** and **检查实际通行**.
+
 Choose by actual tread rise, available plan area and clear width. `height` includes rails and cannot determine floor connectivity. `list_models` returns `stairs.rise`, `risers`, `going`, `clearWidth` and the local opening rectangle.
 
 | Model | Actual rise | Going | Footprint |

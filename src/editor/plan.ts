@@ -15,6 +15,7 @@ import {
 import { checkOpeningPlacement, checkWallPlacement } from './validation'
 import { pointInPolygon, pointSegmentDistance } from './geom'
 import { levelRooms, type DetectedRoom } from './builders/rooms'
+import { panelsIntersect, roomPanels } from './floorLayout'
 
 export interface PlanRect {
   x: number
@@ -224,8 +225,7 @@ export function createPlanRoom(
     (entity) =>
       entity.kind === 'slab' &&
       entity.levelId === level.id &&
-      Math.abs(entity.x - rect.x) < 0.001 &&
-      Math.abs(entity.z - rect.z) < 0.001,
+      panelsIntersect(entity, { ...rect, rot: 0 }),
   )
   if (options.autoSlab && !duplicateSlab) entities.push(makeSlab(level.id, rect, defaults))
   if (options.autoRoof && topLevel) {
@@ -282,11 +282,14 @@ export function completeLevelRooms(
       w: room.rect.width,
       d: room.rect.depth,
     }
-    if (options.autoSlab && !slabs.some((slab) => inside(slab.x, slab.z))) {
-      const slab = makeSlab(levelId, roomRect, defaults, room.rect.rot)
-      slabs.push(slab)
-      result.entities.push(slab)
-      result.slabs++
+    if (options.autoSlab) {
+      for (const panel of roomPanels(room)) {
+        if (slabs.some(s => panelsIntersect(s, panel))) continue
+        const slab = makeSlab(levelId, panel, defaults, panel.rot)
+        slabs.push(slab)
+        result.entities.push(slab)
+        result.slabs++
+      }
     }
     if (
       options.autoRoof &&
@@ -359,7 +362,8 @@ export function buildLevelCopy(
         wallId: wallMap.get(entity.wallId)!,
       })
     } else if (entity.kind === 'slab' && entity.levelId === sourceLevelId) {
-      copies.push({ ...entity, id: plannedId('plan-slab'), levelId: targetLevelId })
+      const holes = entity.holes?.filter(h => !h.stairId).map(h => ({ ...h, id: plannedId('hole') }))
+      copies.push({ ...entity, id: plannedId('plan-slab'), levelId: targetLevelId, holes })
     } else if (withFurniture && entity.kind === 'object' && entity.levelId === sourceLevelId) {
       copies.push({ ...entity, id: plannedId('plan-object'), levelId: targetLevelId })
     }

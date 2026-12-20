@@ -14,7 +14,7 @@ export function shellKey(b: BuildingEntity) {
       parts.push({ ...e, id: undefined, wallId: walls.get(e.wallId) })
     } else if (e.kind === 'slab') {
       parts.push({ ...e, id: undefined, levelId: floors.get(e.levelId),
-        holes: e.holes?.map(hole => ({ ...hole, id: undefined })) })
+        holes: e.holes?.map(hole => ({ ...hole, id: undefined, stairId: undefined })) })
     } else if (e.kind === 'roof' || (e.kind === 'wall' && walls.has(e.id))) {
       parts.push({ ...e, id: walls.get(e.id), levelId: floors.get(e.levelId) })
     }

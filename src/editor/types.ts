@@ -163,10 +163,13 @@ export interface ObjectEntity {
   scaleY?: number
   scaleZ?: number
   offsetY?: number
+  autoOpening?: boolean
 }
 
 export interface SlabHole {
   id: string
+  /** Present only for a cut owned by a flight on the level below. */
+  stairId?: string
   x: number
   z: number
   w: number

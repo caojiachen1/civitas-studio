@@ -57,7 +57,7 @@ Allowed actions (all fields except type are optional unless marked):
 7. {"type":"add_roof","style":"gable|hip|flat|shed","finish":"terracotta|slate|charcoal|copper|shingle","pitch":number}
    Only for a room that exists but has no roof.
 8. {"type":"add_vegetation","count":1..20,"radius":number,"centerX":number,"centerZ":number}
-9. {"type":"add_level"} or {"type":"set_active_level","index":0-based index}
+9. {"type":"add_level","inheritSlabs":true} or {"type":"set_active_level","index":0-based index}
 10. {"type":"modify_selected","rotateByDeg":number,"color":"#rrggbb or Chinese color name","x":number,"z":number,"scale":number}
    When the selected entity is a door, also accepts {"openAngle":-135..135} (0 = closed) and {"hinge":"left"|"right"}.
 11. {"type":"delete_selected"}
@@ -69,7 +69,7 @@ Rules:
 - Prefer high-level actions (build_villa/build_room/furnish_room/draw_path/add_pond/add_vegetation) over long lists.
 - Do not combine undo/redo with other actions.
 - Only use clear_level when explicitly requested; destructive changes are confirmed by the UI.
-- The active floor is where new content is placed. If the user asks for an upper floor, use add_level first, then build in a later action.
+- add_level activates a new top floor and inherits the top floor's slabs by default. Use inheritSlabs:false for a blank floor or when drawing explicit replacement slabs. Height-matched stairs cut the next slab automatically if fully inside it.
 - If the request is a question or unclear, return actions: [] and ask a concise clarification in Chinese.
 - Keep plans to at most 12 actions.
 - Coordinates are metres. Omit them unless the user explicitly named a location.

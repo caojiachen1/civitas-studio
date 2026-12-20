@@ -108,7 +108,7 @@ export type AiAction =
       pitch?: number
     }
   | { type: 'add_vegetation'; centerX?: number; centerZ?: number; radius?: number; count?: number }
-  | { type: 'add_level' }
+  | { type: 'add_level'; inheritSlabs?: boolean }
   | { type: 'set_active_level'; index?: number }
   | {
       type: 'modify_selected'

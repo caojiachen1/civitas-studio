@@ -2,6 +2,8 @@ import { objectSize } from '../editor/objectSize'
 import { createElement, useMemo, useState } from 'react'
 import { auditStairs, stairMetrics, stairOpening, type StairAudit } from '../editor/circulation'
 import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
+import { adjacentLevel, floorLayout, panelsIntersect } from '../editor/floorLayout'
+import { canLinkStair, openingStatus } from '../editor/stairOpenings'
 import { checkWorktopResize, checkOpeningPlacement, checkPathPlacement } from '../editor/validation'
 import { endPoint, formatLength, formatSize, wallAngle } from '../editor/precision'
 import { getPathBundle } from '../editor/geom'
@@ -530,6 +532,23 @@ function PathFields({ path, update }: { path: PathEntity; update: Update }) {
 
 function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
   const toast = useRuntime((state) => state.toast)
+  const doc = useEditor(s => s.doc)
+  const unit = useEditor(s => s.settings.lengthUnit)
+  const defaults = useEditor(s => s.toolOptions.slab)
+  const below = adjacentLevel(doc.levels, slab.levelId, -1)
+  const panels = below ? floorLayout(doc, below.id, defaults).panels : []
+  const [source, setSource] = useState(0)
+  const index = source < panels.length ? source : 0
+  const align = () => {
+    const { x, z, rot, w, d } = panels[index]
+    const aligned = { ...slab, x, z, rot, w, d }
+    if (Object.values(doc.entities).some(e => e.kind === 'slab' && e.levelId === slab.levelId &&
+      e.id !== slab.id && panelsIntersect(e, aligned))) return toast('目标位置已有其他楼板，请选择另一块下层楼板', 'warn')
+    const manual = moveSlabHoles(slab, aligned)?.filter(h => !h.stairId)
+    if (checkSlabHoles({ ...aligned, holes: manual })) return toast('对齐后手动洞口会超出范围，请先调整洞口', 'warn')
+    update({ x, z, rot, w, d, holes: manual })
+    toast(`已对齐${below!.name}，保留当前板厚和材质`, 'success')
+  }
   const holes = slab.holes ?? []
   const updateHole = (index: number, patch: Record<string, number>) => {
     update({
@@ -541,6 +560,20 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
   return (
     <>
       <Section title="楼板尺寸">
+        {panels.length > 0 && <>
+          {panels.length > 1 && <label className="select-field">
+            <span>下层轮廓</span>
+            <select value={index} onChange={event => setSource(Number(event.target.value))}>
+              {panels.map((p, i) => <option key={i} value={i}>
+                {i + 1} · {formatSize(p.w, p.d, unit)} · X {formatLength(p.x, unit)} / Z {formatLength(p.z, unit)}
+              </option>)}
+            </select>
+          </label>}
+          <button type="button" className="soft-button" data-automation-id="align-slab-below" onClick={align}>
+            <Layers size={14} /> 对齐下层楼板
+          </button>
+          <p className="micro-hint">{below!.name} · {formatSize(panels[index].w, panels[index].d, unit)} · 同步位置、尺寸和角度</p>
+        </>}
         <div className="field-grid two">
           <NumberField label="宽度 X" value={slab.w} min={0.3} max={200} step={0.001} suffix="m" onChange={(w) => update({ w })} />
           <NumberField label="进深 Z" value={slab.d} min={0.3} max={200} step={0.001} suffix="m" onChange={(d) => update({ d })} />
@@ -584,7 +617,18 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
           <p className="micro-hint">暂无洞口，楼板是实心的。</p>
         ) : (
           <div className="hole-list">
-            {holes.map((hole, index) => (
+            {holes.map((hole, index) => hole.stairId ? (
+              <div className="hole-item" key={hole.id}>
+                <div className="readout-row"><span>自动楼梯洞</span><strong>{formatSize(hole.w, hole.d, unit)}</strong></div>
+                <button type="button" className="soft-button" onClick={() => {
+                  const stair = doc.entities[hole.stairId!]
+                  if (stair?.kind !== 'object') return
+                  const state = useEditor.getState()
+                  state.setActiveLevel(stair.levelId)
+                  state.select(stair.id)
+                }}>定位下层楼梯</button>
+              </div>
+            ) : (
               <div className="hole-item" key={hole.id}>
                 <div className="point-row">
                   <span className="point-index">{index + 1}</span>
@@ -635,7 +679,7 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
           </div>
         )}
         <p className="micro-hint">
-          选中楼梯、扶梯或电梯时，可在右侧属性中一键在上一层或贯穿上方楼层开洞。
+          自动洞口跟随下层楼梯，可在楼梯属性中关闭联动。手动洞口可单独调整。
         </p>
       </Section>
       <Section title="面层材质">
@@ -735,6 +779,8 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
   const footprint = model?.footprint ?? asset?.footprint ?? [2.4, 2.4]
   const [width, height, depth] = objectSize(entity, footprint, modelHeight ?? 1)
   const metrics = stairMetrics(entity,doc.levels)
+  const linked = canLinkStair(entity) && entity.autoOpening !== false
+  const status = openingStatus(doc, entity)
   const report = audit?.revision===revision && audit.id===entity.id ? audit.report : null
   const cutOpening = (allAbove: boolean) => {
     const opening=model ? stairOpening(entity,model) : {x:entity.x,z:entity.z,w:width,d:depth,rot:entity.rot}
@@ -798,7 +844,11 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
       )}
       {stairLike && (
         <Section title="楼层洞口 / 楼梯井">
-          <div className="button-row">
+          {canLinkStair(entity) && <Toggle label="自动在上层开洞" checked={linked}
+            hint="按净洞尺寸联动，关闭时填回自动洞口，保留手动洞口。"
+            onChange={autoOpening => update({ autoOpening })} />}
+          {status && <p className="micro-hint" data-automation-id="stair-opening-status">{status.text}</p>}
+          {!linked && <div className="button-row">
             <button type="button" className="soft-button" onClick={() => cutOpening(false)}>
               在上一层开洞
             </button>
@@ -807,7 +857,7 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
                 贯穿上方所有楼层
               </button>
             )}
-          </div>
+          </div>}
           <p className="micro-hint">
             楼梯优先使用模型定义的净洞口，保留栏杆落脚处；电梯井可一次贯穿所有上层。
           </p>

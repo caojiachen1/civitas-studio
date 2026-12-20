@@ -27,7 +27,7 @@ function validEntity(e: Entity, scene: EditorDocument | BuildingInterior, nested
     finite(e.lanes) && finite(e.bridgeHeight)
   if (![e.x, e.z, e.rot].every(finite)) return false
   if (e.kind === 'object') return id(e.modelId) && positive(e.scale) && [e.scaleX, e.scaleY, e.scaleZ].every(v => v === undefined || positive(v)) &&
-    (e.offsetY === undefined || finite(e.offsetY))
+    (e.offsetY === undefined || finite(e.offsetY)) && (e.autoOpening === undefined || typeof e.autoOpening === 'boolean')
   if (e.kind === 'building') {
     return !nested && typeof e.name === 'string' && positive(e.width) && positive(e.depth) &&
       positive(e.floorHeight) && positive(e.floors) && validScene(e.interior, true) &&
@@ -38,7 +38,8 @@ function validEntity(e: Entity, scene: EditorDocument | BuildingInterior, nested
     ROOF_STYLES.some((s) => s.id === e.style) && ['terracotta', 'slate', 'charcoal', 'copper', 'shingle'].includes(e.finish)
   return e.kind === 'slab' && positive(e.thickness) && SLAB_STYLES.some((s) => s.id === e.style) &&
     (e.holes === undefined || (Array.isArray(e.holes) && e.holes.every((h) =>
-      h && id(h.id) && positive(h.w) && positive(h.d) && [h.x, h.z, h.rot].every(finite))))
+      h && id(h.id) && (h.stairId === undefined || scene.entities[h.stairId]?.kind === 'object') &&
+      positive(h.w) && positive(h.d) && [h.x, h.z, h.rot].every(finite))))
 }
 
 function validScene(scene: EditorDocument | BuildingInterior, nested: boolean): boolean {

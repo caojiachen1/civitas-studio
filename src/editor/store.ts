@@ -18,6 +18,7 @@ import {
   type PathType,
   type PlacementDefaults,
   type RoofStyle,
+  type SlabEntity,
   type SlabStyle,
   type ToolId,
   type Vec2,
@@ -30,6 +31,8 @@ import { roofEdit } from './builders/roofs'
 import { footprintOf, siteEntity, siteModel } from './planSize'
 import { checkSlabHoles, moveSlabHoles } from './builders/slabs'
 import { buildLevelCopy } from './plan'
+import { adjacentLevel, containsPanel, floorLayout, panelsIntersect } from './floorLayout'
+import { canLinkStair, openingStatus, syncStairOpenings } from './stairOpenings'
 import {
   cityDocWithInterior,
   createBuildingEntity,
@@ -72,6 +75,12 @@ interface DocSnapshot {
 interface HistoryEntry {
   label: string
   doc: DocSnapshot
+}
+
+export interface FloorResult {
+  slabs: SlabEntity[]
+  message: string
+  warning: boolean
 }
 
 export interface EditorState {
@@ -131,7 +140,7 @@ export interface EditorState {
   addEntities: (entities: Entity[], history?: boolean) => void
   editDimension: (id: string, field: DimensionField, metres: number, fixed: 'a' | 'b') => string | null
   editWall: (wall: WallEntity, history: boolean, dragOrigin?: EditorDocument) => string | null
-  updateEntity: (id: string, patch: Record<string, unknown>, history?: boolean) => void
+  updateEntity: (id: string, patch: Record<string, unknown>, history?: boolean, deferOpenings?: boolean) => void
   removeEntity: (id: string, history?: boolean) => void
   removeEntities: (ids: string[], history?: boolean) => void
   duplicateSelected: () => void
@@ -139,7 +148,8 @@ export interface EditorState {
   redo: () => void
 
   setActiveLevel: (id: string) => void
-  addLevel: (history?: boolean) => void
+  addLevel: (history?: boolean, inheritSlabs?: boolean) => FloorResult
+  fillFromBelow: () => FloorResult
   duplicateLevel: (sourceLevelId: string, options?: { withFurniture?: boolean }) => boolean
   updateLevel: (id: string, patch: Partial<Level>) => void
   deleteLevel: (id: string) => void
@@ -198,17 +208,60 @@ const defaultSettings: EditorSettings = {
   lineWeight: 1,
 }
 
-function liftBuildingRoofs(state: EditorState, level: Level, top: number) {
+function liftBuildingRoofs(state: EditorState, level: Level, top: number, copies: Entity[]) {
   const entities = { ...state.doc.entities }
-  if (state.buildingSession) {
-    for (const [id, entity] of Object.entries(entities)) {
-      if (entity.kind !== 'roof') continue
-      const roofLevel = state.doc.levels.find((item) => item.id === entity.levelId)
-      if (!roofLevel || Math.abs(roofLevel.elevation - top) > 0.001) continue
-      entities[id] = { ...entity, levelId: level.id, eaveY: entity.eaveY + level.elevation - top }
-    }
+  const slabs = copies.filter(e => e.kind === 'slab')
+  for (const [id, entity] of Object.entries(entities)) {
+    if (entity.kind !== 'roof') continue
+    const roofLevel = state.doc.levels.find((item) => item.id === entity.levelId)
+    if (!roofLevel || Math.abs(roofLevel.elevation - top) > 0.001) continue
+    if (!state.buildingSession && !slabs.some(s => containsPanel(s, { ...entity, w: 0, d: 0 }))) continue
+    entities[id] = { ...entity, levelId: level.id, eaveY: entity.eaveY + level.elevation - top }
   }
   return entities
+}
+
+function upperFloor(state: EditorState, source: Level, target: Level, create: boolean, inherit = true) {
+  const layout = inherit ? floorLayout(state.doc, source.id, state.toolOptions.slab) : null
+  const below = adjacentLevel(state.doc.levels, source.id, -1)
+  const step = layout?.wallHeight ?? state.buildingSession?.floorHeight ??
+    (below ? source.elevation - below.elevation : LEVEL_HEIGHT)
+  const level = create ? { ...target, elevation: source.elevation + step } : target
+  const existing = Object.values(state.doc.entities).filter((e): e is SlabEntity => e.kind === 'slab' && e.levelId === level.id)
+  const added: SlabEntity[] = []
+  let conflicts = 0
+  for (const panel of layout?.panels ?? []) {
+    if (existing.some(s => containsPanel(s, panel)) || added.some(s => containsPanel(s, panel))) continue
+    if (existing.some(s => panelsIntersect(s, panel)) || added.some(s => panelsIntersect(s, panel))) {
+      conflicts++
+      continue
+    }
+    added.push({ ...panel, kind: 'slab', id: uid('slab'), levelId: level.id })
+  }
+  const entities = liftBuildingRoofs(state, level, source.elevation, added)
+  for (const slab of added) entities[slab.id] = slab
+  const doc = syncStairOpenings({
+    ...state.doc, entities, activeLevelId: level.id,
+    levels: create ? [...state.doc.levels, level] : state.doc.levels,
+    entityOrder: [...state.doc.entityOrder, ...added.map(e => e.id)],
+  }, added)
+  const slabs = added.map(s => doc.entities[s.id] as SlabEntity)
+  const holes = slabs.reduce((n, s) => n + (s.holes?.length ?? 0), 0)
+  const issue = inherit && Object.values(entities).find(e => canLinkStair(e) && e.levelId === source.id &&
+    openingStatus(doc, e)?.pending)
+  const notes = [create ? `已新增${level.name}` : level.name]
+  const warnings: string[] = []
+  if (!inherit) notes.push('空白层')
+  else if (slabs.length) notes.push(`沿用${source.name}轮廓铺设 ${slabs.length} 块楼板`)
+  else if (!layout?.panels.length) warnings.push('下层缺少可用楼板或闭合直角墙环')
+  else if (!conflicts) notes.push('已有楼板覆盖下层轮廓')
+  if (holes) notes.push(`自动开洞 ${holes} 处`)
+  if (conflicts) warnings.push(`跳过 ${conflicts} 处重叠，请选中已有板对齐`)
+  if (layout?.unsupported) warnings.push('斜边墙环需手动铺板')
+  if (create && layout?.mixedHeights) warnings.push(`墙高不一，按主要墙高 ${step} m 加层`)
+  if (issue && canLinkStair(issue)) warnings.push(openingStatus(doc, issue)!.text)
+  const result = { slabs, message: [...notes, ...warnings].join(' · '), warning: !!warnings.length }
+  return { doc, result }
 }
 
 function takeSnapshot(state: EditorState): DocSnapshot {
@@ -601,19 +654,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       future: [],
     })),
 
-  addEntity: (entity, history = true) => {
-    if (history) get().beginHistory('添加')
-    set((s) => ({
-      settings: s.settings.planMode && !s.settings.planSite && siteEntity(entity) ? { ...s.settings, planSite:true } : s.settings,
-      doc: {
-        ...s.doc,
-        entities: { ...s.doc.entities, [entity.id]: entity },
-        entityOrder: [...s.doc.entityOrder, entity.id],
-      },
-      revision: s.revision + 1,
-      dirty: true,
-    }))
-  },
+  addEntity: (entity, history = true) => get().addEntities([entity], history),
 
   addEntities: (entities, history = true) => {
     if (entities.length === 0) return
@@ -623,7 +664,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       for (const entity of entities) map[entity.id] = entity
       return {
         settings: s.settings.planMode && !s.settings.planSite && entities.some(siteEntity) ? { ...s.settings, planSite:true } : s.settings,
-        doc: { ...s.doc, entities: map, entityOrder: [...s.doc.entityOrder, ...entities.map((e) => e.id)] },
+        doc: syncStairOpenings({ ...s.doc, entities: map, entityOrder: [...s.doc.entityOrder, ...entities.map((e) => e.id)] }, entities),
         revision: s.revision + 1,
         dirty: true,
       }
@@ -691,7 +732,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     return null
   },
 
-  updateEntity: (id, patch, history = false) => {
+  updateEntity: (id, patch, history = false, deferOpenings = false) => {
     const existing = get().doc.entities[id]
     if (!existing) return
     if (existing.kind === 'roof') patch = roofEdit(existing, patch, get().doc.levels)
@@ -703,10 +744,10 @@ export const useEditor = create<EditorState>()((set, get) => ({
       ? Object.fromEntries(moveWorktopItems(existing, updated, Object.values(get().doc.entities))) : {}
     if (history) get().beginHistory('修改')
     set((s) => ({
-      doc: {
+      doc: syncStairOpenings({
         ...s.doc,
         entities: { ...s.doc.entities, ...supported, [id]: updated },
-      },
+      }, deferOpenings ? [] : [existing, updated]),
       settings: s.settings.planMode && !s.settings.planSite && siteEntity(updated) ? { ...s.settings, planSite:true } : s.settings,
       revision: s.revision + 1,
       dirty: true,
@@ -731,11 +772,11 @@ export const useEditor = create<EditorState>()((set, get) => ({
       }
       for (const id of toRemove) delete entities[id]
       return {
-        doc: {
+        doc: syncStairOpenings({
           ...s.doc,
           entities,
           entityOrder: s.doc.entityOrder.filter((id) => !toRemove.has(id)),
-        },
+        }, ids.map(id => s.doc.entities[id]).filter(Boolean)),
         selectedId: s.selectedId && toRemove.has(s.selectedId) ? null : s.selectedId,
         revision: s.revision + 1,
         dirty: true,
@@ -757,7 +798,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       clone.x += 0.7
       clone.z += 0.7
       if (source.kind === 'slab' && clone.kind === 'slab') {
-        clone.holes = moveSlabHoles(source, clone)?.map((hole) => ({ ...hole, id: uid('hole') }))
+        clone.holes = moveSlabHoles(source, clone)?.filter(h => !h.stairId).map((hole) => ({ ...hole, id: uid('hole') }))
       }
     } else if (clone.kind === 'building') {
       clone.x += clone.width + 4
@@ -809,29 +850,28 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null }))
   },
 
-  addLevel: (history = true) => {
+  addLevel: (history = true, inheritSlabs = true) => {
+    const state = get()
+    const top = state.doc.levels.reduce((a, b) => a.elevation >= b.elevation ? a : b)
+    const { doc, result } = upperFloor(state, top, {
+      id: uid('level'), name: `第${state.doc.levels.length + 1}层`, elevation: 0,
+    }, true, inheritSlabs)
     if (history) get().beginHistory('新增楼层')
-    set((s) => {
-      const top = Math.max(...s.doc.levels.map((level) => level.elevation))
-      const step = s.buildingSession?.floorHeight ?? LEVEL_HEIGHT
-      const level: Level = {
-        id: uid('level'),
-        name: `第${s.doc.levels.length + 1}层`,
-        elevation: top + step,
-      }
-      const entities = s.buildingSession ? liftBuildingRoofs(s, level, top) : s.doc.entities
-      return {
-        doc: {
-          ...s.doc,
-          levels: [...s.doc.levels, level],
-          activeLevelId: level.id,
-          entities,
-        },
-        selectedId: null,
-        revision: s.revision + 1,
-        dirty: true,
-      }
-    })
+    set({ doc, selectedId: null, revision: state.revision + 1, dirty: true })
+    return result
+  },
+
+  fillFromBelow: () => {
+    const state = get()
+    const target = state.doc.levels.find(l => l.id === state.doc.activeLevelId)!
+    const source = adjacentLevel(state.doc.levels, target.id, -1)
+    if (!source) return { slabs: [], message: '当前层下方没有楼层', warning: true }
+    const { doc, result } = upperFloor(state, source, target, false)
+    if (result.slabs.length) {
+      state.beginHistory('沿下层轮廓铺板')
+      set({ doc, revision: state.revision + 1, dirty: true })
+    }
+    return result
   },
 
   duplicateLevel: (sourceLevelId, options) => {
@@ -854,16 +894,16 @@ export const useEditor = create<EditorState>()((set, get) => ({
         name: `第${s.doc.levels.length + 1}层`,
         elevation: top + (s.buildingSession?.floorHeight ?? LEVEL_HEIGHT),
       }
-      const entities = liftBuildingRoofs(s, level, top)
+      const entities = liftBuildingRoofs(s, level, top, copies)
       for (const entity of copies) entities[entity.id] = entity
       return {
-        doc: {
+        doc: syncStairOpenings({
           ...s.doc,
           levels: [...s.doc.levels, level],
           activeLevelId: level.id,
           entities,
           entityOrder: [...s.doc.entityOrder, ...copies.map((entity) => entity.id)],
-        },
+        }, copies),
         selectedId: null,
         revision: s.revision + 1,
         dirty: true,
@@ -890,7 +930,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     }
     state.beginHistory('修改楼层')
     const levels = state.doc.levels.map((item) => item.id === id ? { id, name, elevation } : item)
-    set({ doc: { ...state.doc, levels, entities }, revision: state.revision + 1, dirty: true })
+    set({ doc: syncStairOpenings({ ...state.doc, levels, entities }, [], state.doc.levels), revision: state.revision + 1, dirty: true })
   },
 
   deleteLevel: (id) => {
@@ -908,11 +948,12 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => {
       const levels = s.doc.levels.filter((l) => l.id !== id)
       return {
-        doc: {
+        doc: syncStairOpenings({
           ...s.doc,
+          entities: { ...s.doc.entities },
           levels,
           activeLevelId: s.doc.activeLevelId === id ? levels[0].id : s.doc.activeLevelId,
-        },
+        }, [], s.doc.levels),
         revision: s.revision + 1,
         dirty: true,
       }

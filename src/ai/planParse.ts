@@ -241,7 +241,7 @@ function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
         count: optionalNumber(input.count, 1, 20),
       }
     case 'add_level':
-      return { type }
+      return { type, inheritSlabs: optionalBool(input.inheritSlabs) }
     case 'set_active_level': {
       const index = optionalNumber(input.index, 0, 20)
       return { type, index: index === undefined ? undefined : Math.max(0, Math.round(index)) }

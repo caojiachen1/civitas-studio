@@ -1,6 +1,7 @@
 import { BuildingCache, type ShellView } from './buildingCache'
 import { ObjectInstances } from './objectInstances'
 import { stairContinuations } from './circulation'
+import { canLinkStair, openingStatus } from './stairOpenings'
 import { nearestRoadPoint, roadNetwork, type RoadLayout } from './roadNetwork'
 import { relationalPathPoint, relationalRectCorner, relationalWallPoint } from './relationalSnap'
 import { cyclesPacket, type RenderOptions } from './cycles'
@@ -563,6 +564,7 @@ export class EditorScene {
         rot: this.transformMode === 'translate' ? entity.rot : Math.atan2(object.matrix.elements[8], object.matrix.elements[10]),
       },
       false,
+      true,
     )
   }
 
@@ -617,6 +619,12 @@ export class EditorScene {
     if (!valid) {
       this.restoreDrag()
       useRuntime.getState().toast(reason || '位置无效，已还原', 'warn')
+    } else if (entity.kind === 'slab' || canLinkStair(entity)) {
+      useEditor.getState().updateEntity(entity.id, {})
+      if (canLinkStair(entity)) {
+        const status = openingStatus(useEditor.getState().doc, entity)
+        if (status?.pending) useRuntime.getState().toast(status.text, 'warn')
+      }
     }
     this.dragStart = null
     this.tcMoved = false
@@ -3509,6 +3517,8 @@ export class EditorScene {
       scale: 1,
     }
     useEditor.getState().addEntity(entity, true)
+    const status = openingStatus(useEditor.getState().doc, entity)
+    if (status) useRuntime.getState().toast(status.text, status.pending ? 'warn' : 'success')
     this.objectPreview = null
     this.clearGhost()
     this.hideSnapMarker()

@@ -20,8 +20,10 @@ const { checkWallPlacement, checkWallEdit, checkOpeningPlacement } = await load(
 const { checkSlabHoles, moveSlabHoles } = await load('editor/builders/slabs')
 const { buildRoof, roofRise } = await load('editor/builders/roofs')
 const { cutFloorOpening } = await load('editor/slabHoles')
+const { openingStatus } = await load('editor/stairOpenings')
+const { containsPanel, panelsIntersect } = await load('editor/floorLayout')
 const { createBuildingEntity, interiorToWorld, worldToInterior } = await load('editor/buildings')
-const { createPlanRoom, planPlacementError } = await load('editor/plan')
+const { createPlanRoom, completeLevelRooms, planPlacementError } = await load('editor/plan')
 const { createSampleDocument, SAMPLE_VIEW } = await load('editor/sample')
 const { getProjectPayload, parseProjectText, isValidDocument, readAutosave, writeAutosave, clearAutosave } = await load('editor/fileIO')
 const { executePlan } = await load('ai/executor')
@@ -355,7 +357,7 @@ test('multi-floor cutting skips absent slabs and rejects partial overlap without
   get().addLevel()
   const above = get().doc.activeLevelId
   get().addEntity({...slab, levelId: above})
-  get().addLevel()
+  get().addLevel(true, false)
   const cut = (x, z) => cutFloorOpening({x, z, width: 1.1, depth: 1, fromLevelId: levelId, allAbove: true})
   assert.ok(cut(2.5, 1).error)
   assert.deepEqual(get().doc.entities.s.holes, [hole])
@@ -363,6 +365,197 @@ test('multi-floor cutting skips absent slabs and rejects partial overlap without
   assert.equal(get().doc.entities.s.holes.length, 2)
   get().undo()
   assert.equal(get().doc.entities.s.holes.length, 1)
+})
+
+const basePanel = { ...slab, w: 12, d: 10, holes: undefined }
+const flight = { id: 'flight', kind: 'object', levelId, x: 0, z: 0, rot: 0, scale: 1, modelId: 'stair-u-storey' }
+
+test('new storey copies exact independent floor footprints, raises the matching roof and cuts only the arriving flight', () => {
+  const source = { ...basePanel, x: -5.029, z: 8.332, rot: .37, holes: [{...hole, x:-6, z:8}] }
+  const other = { ...basePanel, x: 18, id: 'other', style: 'oak', thickness: .235 }
+  const roof = { ...createSampleDocument().entities['sample-roof-main'], id: 'roof', x:source.x,z:source.z }
+  const stair = { ...flight, x: other.x }
+  get().addEntities([source, other, {...other, id:'deck', style:'deck', x:40}, roof, {...roof, id:'shed', x:75}, stair])
+  const before = get().doc
+  const { slabs, warning } = get().addLevel()
+  const upper = get().doc.activeLevelId
+  assert.equal(warning, false)
+  assert.equal(slabs.length, 2)
+  for (const [i, original] of [source,other].entries()) {
+    assert.notEqual(slabs[i].id, original.id)
+    for (const k of ['x','z','rot','w','d','style','thickness']) assert.equal(slabs[i][k], original[k])
+  }
+  assert.equal(slabs[0].holes, undefined)
+  assert.equal(slabs[1].holes[0].stairId, stair.id)
+  assert.equal(get().doc.entities.roof.levelId, upper)
+  near(get().doc.entities.roof.eaveY, roof.eaveY + 3.2)
+  assert.equal(get().doc.entities.shed.levelId, levelId)
+  assert.equal(auditStairs(get().doc)[0].connected, true)
+  const after = get().doc
+  get().undo()
+  assert.deepEqual(get().doc, before)
+  get().redo()
+  assert.deepEqual(get().doc, after)
+  get().setActiveLevel(levelId)
+  const third = get().addLevel()
+  assert.equal(third.slabs.length, 2)
+  assert.ok(third.slabs.every(s => !s.holes?.length))
+  near(get().doc.levels.at(-1).elevation, 6.4)
+})
+
+test('rotated L-shaped walls use real height, preserve the recess and an oblique loop never gets its bounding box', () => {
+  const c = Math.cos(.72), s = Math.sin(.72)
+  const transform = ([x,z]) => [5.005+x*c+z*s, -2.123-x*s+z*c]
+  const loop = points => points.map((p, i) => ({ ...wall('w'+i, transform(p),transform(points[(i+1)%points.length])), height:3.65 }))
+  get().addEntities(loop([[0,0],[8,0],[8,3],[4,3],[4,7],[0,7]]))
+  const { slabs } = get().addLevel()
+  near(get().doc.levels[1].elevation,3.65)
+  assert.equal(slabs.length,2)
+  near(slabs.reduce((sum,p) => sum+p.w*p.d,0),40)
+  assert.equal(panelsIntersect(...slabs),false)
+  const [x,z]=transform([6,5])
+  assert.ok(slabs.every(p=>!containsPanel(p,{x,z,w:0,d:0,rot:0})))
+  get().undo()
+  get().undo()
+  get().addEntities(loop([[0,0],[8,0],[5,5]]))
+  const result = get().addLevel()
+  assert.equal(result.slabs.length,0)
+  assert.equal(result.warning,true)
+})
+
+test('blank floors can be filled once without duplicating slabs, overriding edits or losing redo', () => {
+  get().addEntities([basePanel,{...basePanel,id:'east',x:14}, flight])
+  get().addLevel(true,false)
+  const upper = get().doc.activeLevelId
+  const existing = {...basePanel,id:'existing',levelId:upper,x:14.5}
+  get().addEntity(existing)
+  const filled = get().fillFromBelow()
+  assert.equal(filled.slabs.length,1)
+  assert.ok(filled.warning)
+  assert.equal(filled.slabs[0].holes[0].stairId,flight.id)
+  assert.equal(get().doc.entities.existing,existing)
+  const state=get()
+  assert.equal(get().fillFromBelow().slabs.length,0)
+  assert.equal(get(),state)
+  const room=createPlanRoom({x:2,z:0,w:3,d:3},state.doc.levels[1],state.doc,state.toolOptions,state.toolOptions.plan,true)
+  assert.equal(room.filter(e=>e.kind==='slab').length,0)
+  get().undo()
+  assert.equal(get().doc.entities[filled.slabs[0].id], undefined)
+  assert.equal(get().doc.entities.existing, existing)
+})
+
+test('completing an orthogonal L-shaped room adds two exact slabs, never its empty bounding corner', () => {
+  const c=Math.cos(.41), s=Math.sin(.41)
+  const transform=([x,z])=>[-8+x*c+z*s,6-x*s+z*c]
+  const points=[[0,0],[7,0],[7,3],[3,3],[3,6],[0,6]]
+  const walls=points.map((point,i)=>wall('complete'+i,transform(point),transform(points[(i+1)%points.length])))
+  get().addEntities(walls)
+  const result=completeLevelRooms(get().doc,levelId,get().toolOptions,get().toolOptions.plan)
+  const slabs=result.entities.filter(e=>e.kind==='slab')
+  assert.equal(slabs.length,2)
+  near(slabs.reduce((sum,p)=>sum+p.w*p.d,0),30)
+  const [x,z]=transform([5,5])
+  assert.ok(slabs.every(p=>!containsPanel(p,{x,z,w:0,d:0,rot:0})))
+})
+
+test('a linked opening follows stair and slab edits, survives project IO, undo and removal', () => {
+  get().addEntity(basePanel)
+  const { slabs:[top] } = get().addLevel()
+  get().addEntity(flight)
+  const read=()=>get().doc.entities[top.id].holes?.[0]
+  const id=read().id
+  assert.ok(id)
+  get().updateEntity(flight.id,{rot:.53,x:1.201,z:.334,scaleX:1.11,scaleZ:.96},true)
+  const moved=stairOpening(get().doc.entities[flight.id],getModel(flight.modelId))
+  assert.deepEqual(read(),{...moved,id,stairId:flight.id})
+  get().updateEntity(top.id,{x:.8,z:.4,rot:.23},true)
+  assert.deepEqual(read(),{...moved,id,stairId:flight.id})
+  const saved=parseProjectText(JSON.stringify(getProjectPayload(null))).doc
+  get().loadDocument(saved)
+  get().removeEntity(flight.id)
+  assert.equal(read(),undefined)
+  get().undo()
+  assert.deepEqual(get().doc,saved)
+  get().updateEntity(flight.id,{autoOpening:false},true)
+  assert.equal(read(),undefined)
+  get().undo()
+  get().updateEntity(flight.id,{x:42},true)
+  assert.equal(read(),undefined)
+  get().undo()
+  assert.equal(read().id,id)
+  get().redo()
+  assert.equal(read(),undefined)
+})
+
+test('stair cuts wait for compatible elevation and fit, follow level order and respect manual voids', () => {
+  get().addEntity(flight)
+  assert.ok(openingStatus(get().doc,flight).pending)
+  get().addLevel(true,false)
+  const upper = get().doc.activeLevelId
+  get().addEntity({...basePanel,levelId:upper,id:'u',holes:[{...hole,x:1.5}]})
+  assert.match(openingStatus(get().doc,flight).text,/冲突/)
+  assert.equal(get().doc.entities.u.holes.length,1)
+  get().updateEntity(flight.id,{x:-2.5},true)
+  assert.equal(get().doc.entities.u.holes.length,2)
+  get().updateLevel(upper,{elevation:3.6})
+  assert.equal(get().doc.entities.u.holes.length,1)
+  get().updateEntity(flight.id,{scaleY:3.6/3.2},true)
+  assert.equal(get().doc.entities.u.holes.length,2)
+  get().addLevel()
+  const third=get().doc.activeLevelId
+  get().updateLevel(upper,{elevation:9})
+  get().updateLevel(third,{elevation:3.6})
+  assert.equal(get().doc.entities.u.holes.length,1)
+  const top=Object.values(get().doc.entities).find(e=>e.levelId===third)
+  assert.equal(top.holes[0].stairId,flight.id)
+  get().updateEntity(flight.id,{x:-5},true)
+  assert.match(openingStatus(get().doc,get().doc.entities.flight).text,/越界/)
+  assert.equal(get().doc.entities[top.id].holes,undefined)
+  assert.deepEqual(get().doc.entities.u.holes,[{...hole,x:1.5}])
+})
+
+test('existing manual opening stays independent, outdoor steps and copying a floor do not create phantom shafts', () => {
+  get().addLevel(true,false)
+  const upper=get().doc.activeLevelId
+  const existing = { ...hole,x:0,z:0,w:3,d:5,rot:0 }
+  get().addEntities([{...basePanel,levelId:upper,holes:[existing]},flight])
+  assert.match(openingStatus(get().doc,flight).text,/沿用/)
+  get().removeEntity(flight.id)
+  assert.deepEqual(get().doc.entities.s.holes,[existing])
+  for (const modelId of ['stair-public','stair-stone']) {
+    get().addEntity({...flight,modelId,id:modelId,scaleY:3.2/getModel(modelId).stairs.rise})
+  }
+  get().updateEntity('s',{holes:[]})
+  assert.equal(get().doc.entities.s.holes.length,0)
+  get().addEntity(flight)
+  assert.equal(get().doc.entities.s.holes.length,1)
+  assert.ok(get().duplicateLevel(upper))
+  const copy=Object.values(get().doc.entities).find(e=>e.levelId===get().doc.activeLevelId)
+  assert.ok(!copy.holes?.length)
+})
+
+test('MCP and atomic plans expose inherited or blank levels and avoid double cutting', async () => {
+  get().addEntities([basePanel,flight])
+  const added = await runMcpTool('add_level',{})
+  assert.ok(added.ok)
+  assert.equal(added.created,1)
+  const panel=added.focusIds[0]
+  assert.equal(get().doc.entities[panel].holes[0].stairId,flight.id)
+  const old=get()
+  const repeat=await runMcpTool('cut_floor_opening',{objectId:flight.id})
+  assert.ok(repeat.ok)
+  assert.equal(repeat.data.holes,0)
+  assert.equal(get(),old)
+  assert.ok((await runMcpTool('update_entity',{id:flight.id,autoOpening:false})).ok)
+  assert.equal(get().doc.entities[panel].holes,undefined)
+  assert.ok((await runMcpTool('update_entity',{id:flight.id,autoOpening:true})).ok)
+  assert.equal(get().doc.entities[panel].holes.length,1)
+  const blank=await runMcpTool('apply_actions',{actions:[{type:'add_level',inheritSlabs:false}]})
+  assert.ok(blank.ok)
+  assert.equal(blank.created,0)
+  assert.equal(get().doc.levels.length,3)
+  get().undo()
+  assert.equal(get().doc.levels.length,2)
 })
 
 test('rotated building interior round trip includes hole transforms and elevations', () => {
@@ -569,7 +762,7 @@ test('roof overhang and level reassignment update geometry with explicit dimensi
   near(get().doc.entities[roof.id].d, roof.d + .43)
   near(get().doc.entities[roof.id].w, roof.w + .43)
   get().undo()
-  get().addLevel()
+  get().addLevel(true, false)
   const target = get().doc.levels.at(-1)
   const result = await runMcpTool('update_entity', {id: roof.id, levelId: target.id, overhang: .735, width: 20})
   assert.ok(result.ok)

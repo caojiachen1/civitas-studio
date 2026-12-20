@@ -215,6 +215,7 @@ Convenience edits for the selection. For full Inspector-level control use `updat
 
 ### `add_level`
 `{}` — new storey above the top level, made active.
+`{ inheritSlabs?: boolean }` — inherits non-deck slab footprints by default. Set `false` for a blank floor. Compatible stairs link a fitted opening on the first upper slab when the rise matches the floor.
 
 ### `set_active_level`
 `{ index }` — zero-based level index.

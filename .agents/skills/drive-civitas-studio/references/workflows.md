@@ -72,7 +72,7 @@ node scripts/civitas.mjs call place_model '{"modelId":"elevator-shaft","x":30,"z
 node scripts/civitas.mjs call cut_floor_opening '{"objectId":"obj_lift","allAbove":true}'
 ```
 
-Object-based stair openings use the defined clear opening, leaving a supported rim for guards. Manual rectangles must fit within one slab. Use `levelId` for a target floor and `fromLevelId` for a source floor. After moving a saved stair, review its existing slab holes. Openings are explicit entities and do not follow a stair automatically. The GUI provides clear-opening controls, tread-height alignment and an explicit geometry audit. Audit existing projects before modifying them and preserve their saved files.
+Object-based stair openings use the defined clear opening, leaving a supported rim for guards. Manual rectangles must fit within one slab. Use `levelId` for a target floor and `fromLevelId` for a source floor. Compatible automatic openings follow their stair through moves, rotations, slab edits and level-height changes. The Inspector reports when a cut is pending and can disable auto-linking while preserving manual holes. **沿下层铺板** fills a blank level from its neighbor without overwriting existing boards.
 
 ---
 

@@ -5,6 +5,7 @@ import { verticalRayScene } from './verticalRay'
 import { buildSlab } from './builders/slabs'
 import { buildRoof } from './builders/roofs'
 import { objectScale } from './objectSize'
+import { adjacentLevel } from './floorLayout'
 import type { BuildingInterior, EditorDocument, Entity, Level, ModelDef, ObjectEntity, OpeningEntity, Vec3 } from './types'
 
 type StairTransform = Pick<ObjectEntity,'x'|'z'|'rot'|'scale'|'scaleX'|'scaleY'|'scaleZ'|'offsetY'>
@@ -80,7 +81,7 @@ export function stairMetrics(object: ObjectEntity, levels: Level[]): StairAudit 
   if (!stairs) return null
   const [sx,sy,sz]=objectScale(object)
   const source=levels.find(l=>l.id===object.levelId)
-  const upper=[...levels].sort((a,b)=>a.elevation-b.elevation).find(l=>l.elevation>(source?.elevation??0)+0.01)
+  const upper=adjacentLevel(levels,object.levelId,1)
   const rise=stairs.rise*sy
   const targetRise=source && upper ? upper.elevation-source.elevation-(object.offsetY??0) : null
   const riser=rise/stairs.risers, going=stairs.going*(stairs.parallelRuns ? sz : Math.min(sx,sz))

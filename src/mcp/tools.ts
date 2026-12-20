@@ -1,5 +1,6 @@
 import { objectSize } from '../editor/objectSize'
 import { auditDocumentStairs, stairOpening } from '../editor/circulation'
+import { canLinkStair, openingStatus } from '../editor/stairOpenings'
 import { isVisualStyle, VISUAL_STYLES } from '../editor/types'
 import { invoke } from '@tauri-apps/api/core'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
@@ -515,6 +516,10 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
         entity.id, {scaleX, scaleY, scaleZ, offsetY},
       )
       if (!check.valid) return { error: check.reason }
+    }
+    if (args.autoOpening !== undefined) {
+      if (!canLinkStair(entity) || typeof args.autoOpening !== 'boolean') return { error: 'autoOpening 仅适用于跨层楼梯或扶梯，必须为布尔值。' }
+      patch.autoOpening = args.autoOpening
     }
     Object.assign(patch, { x, z, rot, scale, offsetY: offsetY || undefined,
       scaleX: scaleX === 1 ? undefined : scaleX, scaleZ: scaleZ === 1 ? undefined : scaleZ, scaleY: scaleY === 1 ? undefined : scaleY, levelId: nextLevelId })
@@ -1053,8 +1058,10 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'add_level',
     title: '新增楼层',
-    description: 'Add a new storey above the top level and make it active.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'Activate a new top storey. Inherit slab footprints and cut aligned stair openings by default.',
+    inputSchema: { type: 'object', properties: {
+      inheritSlabs: { type: 'boolean', default: true, description: 'Set false to start with a blank floor.' },
+    } },
   },
   {
     name: 'set_active_level',
@@ -1179,6 +1186,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
         offsetY: { type: 'number', minimum: -500, maximum: 500, description: 'Height above the level in metres.' },
         scaleX: { type: 'number', minimum: 0.001, maximum: 100 },
         scaleY: { type: 'number', minimum: 0.2, maximum: 6, description: 'Vertical-only scale for objects.' },
+        autoOpening: { type: 'boolean', description: 'Link a flight to its upper slab. Turning off removes only its automatic cuts.' },
         scaleZ: { type: 'number', minimum: 0.001, maximum: 100 },
         width: { type: 'number' },
         height: { type: 'number' },
@@ -1941,10 +1949,11 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         state.beginHistory('绘制楼板')
         state.addEntity(slab, false)
         state.select(slab.id)
+        const placed = useEditor.getState().doc.entities[slab.id] as SlabEntity
         return toolResult(
-          { id: slab.id, slab },
-          holes?.length
-            ? `已绘制楼板（${slab.w} × ${slab.d} m，${holes.length} 个洞口）`
+          { id: slab.id, slab: placed },
+          placed.holes?.length
+            ? `已绘制楼板（${slab.w} × ${slab.d} m，${placed.holes.length} 个洞口）`
             : `已绘制楼板（${slab.w} × ${slab.d} m）`,
         )
       }
@@ -1955,6 +1964,10 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         if (objectId) {
           const entity = state.doc.entities[objectId]
           if (!entity || entity.kind !== 'object') return errorResult('objectId 必须指向一个楼梯/扶梯/电梯对象。')
+          const status = openingStatus(state.doc, entity)
+          if (status && !status.pending && !args.levelId && !bool(args.allAbove)) {
+            return toolResult({ slabs: [], levels: [], holes: 0 }, status.text)
+          }
           const model = objectModel(entity.modelId)
           if (!model) return errorResult('无法读取该对象的占地尺寸。')
           const definition=getModel(entity.modelId)
@@ -1965,6 +1978,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
             width: opening?.w ?? objectSize(entity, model.footprint, model.height)[0],
             depth: opening?.d ?? objectSize(entity, model.footprint, model.height)[2],
             rot: entity.rot,
+            levelId: typeof args.levelId === 'string' ? args.levelId : undefined,
             fromLevelId: entity.levelId,
             allAbove: bool(args.allAbove),
           }
@@ -2117,7 +2131,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           'MCP add_vegetation',
         )
       case 'add_level':
-        return runSingle({ type: 'add_level' }, 'MCP add_level')
+        return runSingle({ type: 'add_level', inheritSlabs: bool(args.inheritSlabs, true) }, 'MCP add_level')
       case 'set_active_level':
         return runSingle(
           { type: 'set_active_level', index: num(args.index, 0, 0, 20) },
