@@ -4,6 +4,7 @@ import { auditStairs, stairMetrics, stairOpening, type StairAudit } from '../edi
 import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
 import { adjacentLevel, floorLayout, panelsIntersect } from '../editor/floorLayout'
 import { canLinkStair, openingStatus } from '../editor/stairOpenings'
+import { previewStairStack } from '../editor/stairStack'
 import { checkWorktopResize, checkOpeningPlacement, checkPathPlacement } from '../editor/validation'
 import { endPoint, formatLength, formatSize, wallAngle } from '../editor/precision'
 import { getPathBundle } from '../editor/geom'
@@ -781,6 +782,8 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
   const metrics = stairMetrics(entity,doc.levels)
   const linked = canLinkStair(entity) && entity.autoOpening !== false
   const status = openingStatus(doc, entity)
+  const stackPlan = useMemo(() => canLinkStair(entity) ? previewStairStack(doc, entity.id) : null, [doc, entity])
+  const alignStairStack = useEditor(state => state.alignStairStack)
   const report = audit?.revision===revision && audit.id===entity.id ? audit.report : null
   const cutOpening = (allAbove: boolean) => {
     const opening=model ? stairOpening(entity,model) : {x:entity.x,z:entity.z,w:width,d:depth,rot:entity.rot}
@@ -840,6 +843,34 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
             </p>)}
           </>}
           <p className="micro-hint">检查脚下支撑、楼板洞口、墙体和 2 m 净高。调整高度后应重新检查踏步比例和洞口。此检查不构成建筑规范认证。</p>
+        </Section>
+      )}
+      {canLinkStair(entity) && stackPlan && (
+        <Section title="跨楼层楼梯对齐">
+          <p className="micro-hint">以当前楼梯为位置模板，保持各层的中心、朝向和水平尺寸一致。垂直比例按相邻楼层净高匹配，并预检上层楼洞。</p>
+          {stackPlan.error && <p className="micro-hint">{stackPlan.error}</p>}
+          {stackPlan.rows.map(row => (
+            <div key={row.levelId}>
+              <div className="readout-row">
+                <span>{row.levelName} → {row.upperLevelName}</span>
+                <strong>{row.action === 'add' ? '新增' : row.action === 'align' ? '对齐' : row.action === 'keep' ? '已对齐' : '跳过'}</strong>
+              </div>
+              <p className="micro-hint">{row.message}</p>
+            </div>
+          ))}
+          {!stackPlan.rows.length && !stackPlan.error && <p className="micro-hint">请先建立至少两层楼板。</p>}
+          <button
+            type="button"
+            className="soft-button"
+            data-automation-id="align-stair-stack"
+            disabled={!stackPlan.rows.some(row => row.ready && row.action !== 'keep')}
+            onClick={() => {
+              const result = alignStairStack(entity.id)
+              toast(result.message, result.skipped.length ? 'warn' : 'success')
+            }}
+          >
+            对齐并补齐可用楼层
+          </button>
         </Section>
       )}
       {stairLike && (

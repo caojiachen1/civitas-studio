@@ -21,6 +21,7 @@ const { checkSlabHoles, moveSlabHoles } = await load('editor/builders/slabs')
 const { buildRoof, roofRise } = await load('editor/builders/roofs')
 const { cutFloorOpening } = await load('editor/slabHoles')
 const { openingStatus } = await load('editor/stairOpenings')
+const { previewStairStack } = await load('editor/stairStack')
 const { containsPanel, panelsIntersect } = await load('editor/floorLayout')
 const { createBuildingEntity, interiorToWorld, worldToInterior } = await load('editor/buildings')
 const { createPlanRoom, completeLevelRooms, planPlacementError } = await load('editor/plan')
@@ -369,6 +370,95 @@ test('multi-floor cutting skips absent slabs and rejects partial overlap without
 
 const basePanel = { ...slab, w: 12, d: 10, holes: undefined }
 const flight = { id: 'flight', kind: 'object', levelId, x: 0, z: 0, rot: 0, scale: 1, modelId: 'stair-u-storey' }
+
+function stairStackDocument({ middleStair = true, topSlab = true, otherType = false } = {}) {
+  const levels = [
+    { id: 'stack-1', name: '一层', elevation: 0 },
+    { id: 'stack-2', name: '二层', elevation: 3.2 },
+    { id: 'stack-3', name: '三层', elevation: 6.8 },
+  ]
+  const entities = {
+    'stack-slab-2': { ...basePanel, id: 'stack-slab-2', levelId: 'stack-2' },
+    ...(topSlab ? { 'stack-slab-3': { ...basePanel, id: 'stack-slab-3', levelId: 'stack-3' } } : {}),
+    'stack-stair-1': { ...flight, id: 'stack-stair-1', levelId: 'stack-1', x: 1.237, z: -0.458, rot: 0.37, scale: 1.1, scaleX: 1.04, scaleZ: 0.96 },
+    ...(middleStair ? { 'stack-stair-2': { ...flight, id: 'stack-stair-2', levelId: 'stack-2', x: 3.2, z: -0.458, rot: 0.37, scale: 1.1, scaleX: 1.04, scaleZ: 0.96 } } : {}),
+    ...(otherType ? { 'stack-stair-other': { ...flight, id: 'stack-stair-other', levelId: 'stack-2', modelId: 'fire-escape', x: 1.237, z: -0.458 } } : {}),
+  }
+  return { schemaVersion: 1, projectName: 'Stair stack test', levels, activeLevelId: levels[0].id, entities,
+    entityOrder: Object.keys(entities), customAssets: [] }
+}
+
+test('stair stack preview aligns matching flights and applies height-specific scale with one undo', () => {
+  get().loadDocument(stairStackDocument())
+  const before = structuredClone(get().doc)
+  const plan = previewStairStack(get().doc, 'stack-stair-1')
+  assert.equal(plan.rows.length, 2)
+  assert.deepEqual(plan.rows.map(row => row.action), ['align', 'align'])
+  assert.ok(plan.rows.every(row => row.ready))
+  near(plan.rows[0].candidate.x, 1.237)
+  near(plan.rows[1].candidate.x, 1.237)
+  near(plan.rows[0].candidate.scaleY, 3.2 / (3.2 * 1.1))
+  near(plan.rows[1].candidate.scaleY, 3.6 / (3.2 * 1.1))
+  assert.equal(plan.rows[0].candidate.scaleX, 1.04)
+  assert.equal(plan.rows[1].candidate.scaleZ, 0.96)
+  const result = get().alignStairStack('stack-stair-1')
+  assert.equal(result.aligned, 2)
+  assert.equal(result.added, 0)
+  assert.equal(get().past.length, 1)
+  assert.equal(openingStatus(get().doc, get().doc.entities['stack-stair-1']).pending, false)
+  assert.equal(openingStatus(get().doc, get().doc.entities['stack-stair-2']).pending, false)
+  const after = structuredClone(get().doc)
+  get().undo()
+  assert.deepEqual(get().doc, before)
+  get().redo()
+  assert.deepEqual(get().doc, after)
+})
+
+test('stair stack creates missing levels and previews blockers without replacing other stair types', () => {
+  get().loadDocument(stairStackDocument({ middleStair: false }))
+  let plan = previewStairStack(get().doc, 'stack-stair-1')
+  assert.equal(plan.rows[0].action, 'align')
+  assert.equal(plan.rows[1].action, 'add')
+  assert.ok(plan.rows[1].ready)
+  let result = get().alignStairStack('stack-stair-1')
+  assert.equal(result.aligned, 1)
+  assert.equal(result.added, 1)
+  const created = Object.values(get().doc.entities).find(e => e.kind === 'object' && e.levelId === 'stack-2')
+  assert.ok(created)
+  assert.equal(openingStatus(get().doc, created).pending, false)
+  get().undo()
+
+  get().loadDocument(stairStackDocument({ middleStair: false, topSlab: false }))
+  plan = previewStairStack(get().doc, 'stack-stair-1')
+  assert.equal(plan.rows[1].action, 'skip')
+  assert.match(plan.rows[1].message, /楼板/)
+  result = get().alignStairStack('stack-stair-1')
+  assert.equal(result.aligned, 1)
+  assert.equal(result.added, 0)
+
+  get().loadDocument(stairStackDocument({ middleStair: false, otherType: true }))
+  plan = previewStairStack(get().doc, 'stack-stair-1')
+  assert.equal(plan.rows[1].action, 'skip')
+  assert.match(plan.rows[1].message, /另一种楼梯/)
+  result = get().alignStairStack('stack-stair-1')
+  assert.equal(result.skipped.length, 1)
+  assert.equal(get().doc.entities['stack-stair-other'].modelId, 'fire-escape')
+})
+
+test('stair stack preview skips a target floor when its aligned footprint hits a wall', () => {
+  const doc = stairStackDocument({ middleStair: false })
+  const obstacle = { ...wall('stack-obstacle', [0, -0.458], [3, -0.458]), levelId: 'stack-2', height: 3.2 }
+  doc.entities[obstacle.id] = obstacle
+  doc.entityOrder.push(obstacle.id)
+  get().loadDocument(doc)
+  const plan = previewStairStack(get().doc, 'stack-stair-1')
+  assert.equal(plan.rows[1].action, 'skip')
+  assert.equal(plan.rows[1].message, '与墙体碰撞')
+  const result = get().alignStairStack('stack-stair-1')
+  assert.equal(result.added, 0)
+  assert.equal(result.skipped.length, 1)
+  assert.equal(Object.values(get().doc.entities).some(e => e.kind === 'object' && e.levelId === 'stack-2'), false)
+})
 
 test('new storey copies exact independent floor footprints, raises the matching roof and cuts only the arriving flight', () => {
   const source = { ...basePanel, x: -5.029, z: 8.332, rot: .37, holes: [{...hole, x:-6, z:8}] }

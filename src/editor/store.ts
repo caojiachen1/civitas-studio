@@ -33,6 +33,7 @@ import { checkSlabHoles, moveSlabHoles } from './builders/slabs'
 import { buildLevelCopy } from './plan'
 import { adjacentLevel, containsPanel, floorLayout, panelsIntersect } from './floorLayout'
 import { canLinkStair, openingStatus, syncStairOpenings } from './stairOpenings'
+import { previewStairStack, stairStackCandidateChanged, type StairStackApplyResult } from './stairStack'
 import {
   cityDocWithInterior,
   createBuildingEntity,
@@ -144,6 +145,7 @@ export interface EditorState {
   removeEntity: (id: string, history?: boolean) => void
   removeEntities: (ids: string[], history?: boolean) => void
   duplicateSelected: () => void
+  alignStairStack: (anchorId: string) => StairStackApplyResult
   undo: () => void
   redo: () => void
 
@@ -819,6 +821,47 @@ export const useEditor = create<EditorState>()((set, get) => ({
     }
     s.addEntities(copies, false)
     s.select(clone.id)
+  },
+
+  alignStairStack: (anchorId) => {
+    const state = get()
+    const plan = previewStairStack(state.doc, anchorId)
+    const skipped = plan.rows.filter(row => !row.ready).map(row => `${row.levelName}：${row.message}`)
+    const additions: Entity[] = []
+    const changes: Entity[] = []
+    let aligned = 0
+    for (const row of plan.rows) {
+      if (!row.ready || !row.candidate) continue
+      const candidate = { ...row.candidate }
+      const existing = state.doc.entities[candidate.id]
+      if (existing?.kind === 'object') {
+        if (!stairStackCandidateChanged(existing, candidate)) continue
+        changes.push(candidate)
+        aligned++
+      } else {
+        candidate.id = uid('object')
+        additions.push(candidate)
+      }
+    }
+    const added = additions.length
+    if (!added && !aligned) {
+      return { added, aligned, skipped, message: plan.error ?? (skipped.length ? `没有可安全应用的楼层 · ${skipped.join('；')}` : '楼梯位置与尺寸已对齐，无需修改') }
+    }
+    const edits = [...changes, ...additions]
+    const entities = { ...state.doc.entities }
+    for (const entity of edits) entities[entity.id] = entity
+    const doc = syncStairOpenings({
+      ...state.doc,
+      entities,
+      entityOrder: [...state.doc.entityOrder, ...additions.map(entity => entity.id)],
+    }, edits)
+    state.beginHistory('跨楼层楼梯对齐')
+    set({ doc, selectedId: anchorId, revision: state.revision + 1, dirty: true })
+    const parts = []
+    if (added) parts.push(`新增 ${added} 部`)
+    if (aligned) parts.push(`对齐 ${aligned} 部`)
+    if (skipped.length) parts.push(`跳过 ${skipped.length} 层：${skipped.join('；')}`)
+    return { added, aligned, skipped, message: parts.join(' · ') }
   },
 
   undo: () =>

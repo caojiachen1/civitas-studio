@@ -65,6 +65,8 @@ node scripts/civitas.mjs scene --circulation
 
 Inspect `circulation.stairs` for height mismatch, unsupported tread centres, missing slab support, wall collision and headroom. Check sample failure positions from a close interior camera, then recapture. `connected:true` describes the sampled geometry. Review warnings and building regulations separately. Escalators are checked in a static pose, so the audit does not verify moving steps or mechanical operation. Old projects keep their saved placement and hole dimensions. Rerun the audit after adjusting an old installation. Spiral models have restricted width and tread depth, and are excluded from the automatic building templates.
 
+To repeat a selected stair through a multi-storey building, select its object from either plan or 3D and use **跨楼层楼梯对齐** in the Inspector. Review every listed floor pair before applying. The tool keeps the same horizontal position, rotation and dimensions, matches vertical scale to each floor rise, and previews opening fit. Existing same-model stairs are aligned. Other stair types, collisions, ambiguous multiple stairs and missing or conflicting upper slabs are skipped with a reason. Applying the usable rows creates one undo step.
+
 For an elevator shaft, place its cab at the bottom and cut every level above.
 
 ```bash
