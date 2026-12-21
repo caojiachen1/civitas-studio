@@ -57,6 +57,7 @@ import type { PanelId } from './panels'
 import { ROOF_FINISH_LABELS } from './labels'
 import { placeFloor } from './floorActions'
 import { adjacentLevel } from '../editor/floorLayout'
+import { resetCurrentProjectPath } from '../editor/fileIO'
 
 const FINISHES: { id: RoofFinish; color: string }[] = [
   { id: 'terracotta', color: '#a75f46' },
@@ -339,6 +340,7 @@ function SelectPanel() {
 
   const loadBlank = () => {
     if (!confirmReset('当前场景中的内容将被清空，继续新建空白项目吗？\n（自动备份会随新项目更新）')) return
+    resetCurrentProjectPath()
     newProject(createBlankDocument())
     setTool('select')
     getEditorScene()?.setView({ target: [0, 0.5, 0], distance: 32, azimuth: 0.4, polar: 1.0 })
@@ -347,6 +349,7 @@ function SelectPanel() {
 
   const loadSample = () => {
     if (!confirmReset('当前场景中的内容将被替换为示例场景，继续吗？')) return
+    resetCurrentProjectPath()
     newProject(createSampleDocument())
     setTool('select')
     getEditorScene()?.setView(SAMPLE_VIEW)

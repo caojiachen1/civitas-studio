@@ -22,8 +22,10 @@ import { getModel } from '../models/registry'
 import { createCustomInstance, hydrateCustomAssets, loadCustomAsset } from '../models/custom'
 import {
   bytesToDataUrl,
+  isTauriHost,
   openFileWithDialog,
   sanitizeFileName,
+  saveFileAtPath,
   saveFileWithDialog,
   type FileFilter,
 } from './platform'
@@ -39,6 +41,16 @@ const MODEL_FILTERS: FileFilter[] = [
 ]
 const AUTOSAVE_KEY = 'civitas-studio:autosave:v1'
 let preserveUnreadableAutosave = false
+let currentProjectPath: string | null = null
+let saveInProgress = false
+
+export function resetCurrentProjectPath() {
+  currentProjectPath = null
+}
+
+export function setCurrentProjectPath(path: string | null) {
+  currentProjectPath = path
+}
 
 export interface ProjectPayload {
   app: 'civitas-studio'
@@ -63,19 +75,31 @@ export function getProjectPayload(engine: EditorScene | null): ProjectPayload {
 }
 
 export async function saveProjectToFile(engine: EditorScene | null): Promise<boolean> {
+  if (saveInProgress) return false
+  saveInProgress = true
   try {
     const revision = useEditor.getState().revision
     const payload = getProjectPayload(engine)
     const name = `${sanitizeFileName(payload.doc.projectName)}.civitas`
-    const path = await saveFileWithDialog(name, JSON.stringify(payload, null, 2), PROJECT_FILTERS, 'application/json')
-    if (!path) return false
+    const contents = JSON.stringify(payload, null, 2)
+    let savedLabel = currentProjectPath?.split(/[\\/]/).pop() ?? name
+    if (currentProjectPath) {
+      await saveFileAtPath(currentProjectPath, contents)
+    } else {
+      const path = await saveFileWithDialog(name, contents, PROJECT_FILTERS, 'application/json')
+      if (!path) return false
+      currentProjectPath = isTauriHost() ? path : null
+      savedLabel = path.split(/[\\/]/).pop() ?? name
+    }
     if (useEditor.getState().revision === revision) useEditor.getState().markClean()
-    useRuntime.getState().toast(`项目已保存${path ? `：${path.split(/[\\/]/).pop()}` : ''}`, 'success')
+    useRuntime.getState().toast(`项目已保存：${savedLabel}`, 'success')
     return true
   } catch (error) {
     console.error(error)
     useRuntime.getState().toast(`保存失败：${error instanceof Error ? error.message : String(error)}`, 'error')
     return false
+  } finally {
+    saveInProgress = false
   }
 }
 
@@ -112,6 +136,7 @@ export async function openProjectFromFile(engine: EditorScene | null): Promise<b
     if (current.buildingSession) throw new Error('请先退出正在编辑的建筑')
     if (current.dirty && !window.confirm('当前项目有未保存的更改，打开其他项目会替换这些更改。继续打开吗？')) return false
     current.loadDocument(doc)
+    currentProjectPath = file.path ?? null
     if (engine) {
       if (view) engine.setView(view)
       else engine.focusAll()

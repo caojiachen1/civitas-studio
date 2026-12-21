@@ -56,6 +56,12 @@ export async function saveFileWithDialog(
   return path
 }
 
+export async function saveFileAtPath(path: string, data: Uint8Array | string): Promise<void> {
+  if (!isTauriHost()) throw new Error('当前运行环境不支持覆盖已保存文件')
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  await invoke('save_file', { path, base64Data: bytesToBase64(bytes) })
+}
+
 function pickBrowserFile(accept: string): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
@@ -76,7 +82,7 @@ function pickBrowserFile(accept: string): Promise<File | null> {
 export async function openFileWithDialog(
   filters: FileFilter[],
   browserAccept: string,
-): Promise<{ name: string; bytes: ArrayBuffer } | null> {
+): Promise<{ name: string; bytes: ArrayBuffer; path?: string } | null> {
   if (!isTauriHost()) {
     const file = await pickBrowserFile(browserAccept)
     if (!file) return null
@@ -90,6 +96,7 @@ export async function openFileWithDialog(
   return {
     name: selected.split(/[\\/]/).pop() ?? 'project.civitas',
     bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+    path: selected,
   }
 }
 

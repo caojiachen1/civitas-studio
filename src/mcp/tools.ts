@@ -21,6 +21,8 @@ import {
   buildExportScene,
   importModelFromBytes,
   parseProjectText,
+  resetCurrentProjectPath,
+  setCurrentProjectPath,
   type ExportFormat,
 } from '../editor/fileIO'
 import { CATALOG_MODELS, MODEL_MAP, getModel, getModelFootprints } from '../models/registry'
@@ -2502,6 +2504,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const bytes = await readFileBytes(path)
         const { doc, view } = parseProjectText(new TextDecoder().decode(bytes))
         useEditor.getState().loadDocument(doc)
+        setCurrentProjectPath(path)
         const engine = getEditorScene()
         if (engine) {
           if (view) engine.setView(view)
@@ -2583,6 +2586,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const payload = getProjectPayload(getEditorScene())
         const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2))
         await saveBytes(path, bytes)
+        setCurrentProjectPath(path)
         if (useEditor.getState().revision === revision) useEditor.getState().markClean()
         return toolResult({ path, bytes: bytes.byteLength }, `已保存项目到 ${path}`)
       }
@@ -2598,6 +2602,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
       case 'new_project': {
         if (args.confirm !== true) return errorResult('新建项目需要 confirm=true。')
         const store = useEditor.getState()
+        resetCurrentProjectPath()
         store.newProject(bool(args.sample) ? createSampleDocument() : createBlankDocument())
         store.setTool('select')
         getEditorScene()?.setView(bool(args.sample) ? SAMPLE_VIEW : { target: [0, 0.5, 0], distance: 32, azimuth: 0.4, polar: 1.0 })
