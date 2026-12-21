@@ -104,6 +104,7 @@ export interface EditorState {
   setTool: (tool: ToolId, modelId?: string | null) => void
   setActiveModel: (modelId: string) => void
   select: (id: string | null, additive?: boolean) => void
+  selectMany: (ids: string[], additive?: boolean) => void
   setProjectName: (name: string) => void
   armBuilding: (templateId: BuildingTemplateId) => void
   setBuildingDraft: (patch: Partial<BuildingDraft>) => void
@@ -388,6 +389,24 @@ export const useEditor = create<EditorState>()((set, get) => ({
           ? { ...s.settings, planSite: true } : s.settings,
         tool: selectedId && s.tool === 'erase' ? 'select' : s.tool,
         activeModelId: selectedId ? null : s.activeModelId,
+      }
+    }),
+
+  selectMany: (ids, additive = false) =>
+    set((s) => {
+      const selectedIds = additive ? [...s.selectedIds] : []
+      const matches = [...new Set(ids)].filter((id) => Boolean(s.doc.entities[id]))
+      for (const id of matches) {
+        if (!selectedIds.includes(id)) selectedIds.push(id)
+      }
+      const selectedId = matches.at(-1) ?? (additive ? s.selectedId : null)
+      return {
+        selectedId: selectedId && selectedIds.includes(selectedId) ? selectedId : selectedIds.at(-1) ?? null,
+        selectedIds,
+        settings: s.settings.planMode && selectedId && siteEntity(s.doc.entities[selectedId]) && !s.settings.planSite
+          ? { ...s.settings, planSite: true }
+          : s.settings,
+        activeModelId: selectedIds.length ? null : s.activeModelId,
       }
     }),
 

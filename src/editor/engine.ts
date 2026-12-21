@@ -17,6 +17,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { draftPoint, endPoint, formatLength, parseValue, wallAngle } from './precision'
 import { PlanDrawing } from './planDrawing'
 import { groupSelectionIds, transformEntity } from './groupTransform'
+import { screenBoundsSelected, screenRectFromPoints, type ScreenRect } from './screenSelection'
 import { CameraRig } from './cameraRig'
 import { setupEnvironment, type EnvironmentRig } from './environment'
 import { useEditor, uid, type EditorState } from './store'
@@ -321,6 +322,14 @@ export class EditorScene {
   private planSavedView: ViewState | null = null
   private planActive = false
   private drawing = new PlanDrawing()
+  private selectionMarquee!: HTMLDivElement
+  private selectionDrag: {
+    pointerId: number
+    start: [number, number]
+    current: [number, number]
+    additive: boolean
+    moved: boolean
+  } | null = null
   private buildingSavedView: ViewState | null = null
   private planFog: THREE.Scene['fog'] = null
   private readonly planGround = new THREE.MeshBasicMaterial({ color: '#202020', toneMapped: false })
@@ -382,7 +391,11 @@ export class EditorScene {
     this.canvas.setAttribute('data-automation-auto', 'false')
     this.canvas.setAttribute('aria-label', '3D 场景视口')
     this.canvas.setAttribute('role', 'application')
-    container.append(this.canvas, this.drawing.canvas)
+    this.selectionMarquee = document.createElement('div')
+    this.selectionMarquee.className = 'selection-marquee'
+    this.selectionMarquee.hidden = true
+    this.selectionMarquee.setAttribute('aria-hidden', 'true')
+    container.append(this.canvas, this.drawing.canvas, this.selectionMarquee)
     this.state = useEditor.getState()
     this.lastDoc = this.state.doc
 
@@ -1773,11 +1786,11 @@ export class EditorScene {
     switch (s.tool) {
       case 'select':
         this.baseHint = s.selectedIds.length > 1
-          ? `已选中 ${s.selectedIds.length} 项 · 拖动控制器整体移动/旋转 · Ctrl+左键切换选择 · Delete 批量删除`
+          ? `已选中 ${s.selectedIds.length} 项 · 拖动控制器整体移动/旋转 · 拖拽框选添加 · Ctrl+左键切换选择 · Delete 批量删除`
           : !selected
           ? s.settings.planMode
-            ? '左键选择构件 · 中键平移 · 滚轮围绕光标缩放'
-            : '左键选择构件 · Alt+左键平移 · Alt+右键旋转视角 · WASD 移动 · 滚轮缩放'
+            ? '拖拽框选 · 左→右完全包含，右→左交叉选择 · Ctrl拖拽加选 · 中键平移 · 滚轮缩放'
+            : '拖拽框选 · 左→右完全包含，右→左交叉选择 · Ctrl拖拽加选 · Alt+左键平移 · Alt+右键旋转 · WASD 移动 · 滚轮缩放'
           : selected.kind === 'wall'
             ? '拖动端点调整墙体 · 单击平面标注修改长度 · 双击聚焦'
             : selected.kind === 'path'
@@ -2433,6 +2446,7 @@ export class EditorScene {
     this.renderer.dispose()
     useRuntime.setState({ planDimensions: [], interiorId:undefined, transformAxis:undefined })
     this.drawing.canvas.remove()
+    this.selectionMarquee.remove()
     this.canvas.remove()
     window.removeEventListener('keydown', this.onKeyDown)
     this.canvas.removeEventListener('webglcontextrestored', this.invalidate)
@@ -2556,6 +2570,92 @@ export class EditorScene {
       return { entity, group: view.group, point: hit.point.clone() }
     }
     return null
+  }
+
+  private screenBoundsForEntity(entity: Entity, viewport: DOMRect) {
+    const box = this.entityBox(entity)
+    if (!box || box.isEmpty()) return null
+    const camera = this.rig.activeCamera
+    camera.updateMatrixWorld()
+    const points: [number, number][] = []
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          const world = new THREE.Vector3(x, y, z)
+          const cameraPoint = world.clone().applyMatrix4(camera.matrixWorldInverse)
+          if (cameraPoint.z >= -camera.near) continue
+          const projected = world.project(camera)
+          if (projected.z < -1 || projected.z > 1) continue
+          points.push([
+            viewport.left + (projected.x + 1) * viewport.width / 2,
+            viewport.top + (1 - projected.y) * viewport.height / 2,
+          ])
+        }
+      }
+    }
+    if (!points.length) return null
+    return screenRectFromPoints(
+      [Math.min(...points.map(point => point[0])), Math.min(...points.map(point => point[1]))],
+      [Math.max(...points.map(point => point[0])), Math.max(...points.map(point => point[1]))],
+    )
+  }
+
+  private selectInScreenRect(rect: ScreenRect, crossing: boolean, additive: boolean) {
+    const viewport = this.canvas.getBoundingClientRect()
+    const matches: string[] = []
+    for (const entity of Object.values(this.state.doc.entities)) {
+      if (!this.isEntityVisible(entity)) continue
+      if (entity.kind === 'opening') {
+        const wallView = this.viewMap.get(entity.wallId)
+        if (!wallView?.group.visible) continue
+      } else if (!this.viewMap.get(entity.id)?.group.visible) continue
+      const bounds = this.screenBoundsForEntity(entity, viewport)
+      if (bounds && screenBoundsSelected(bounds, rect, crossing)) matches.push(entity.id)
+    }
+    useEditor.getState().selectMany(matches, additive)
+  }
+
+  private updateSelectionMarquee(event: PointerEvent) {
+    const drag = this.selectionDrag
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.current = [event.clientX, event.clientY]
+    if (!drag.moved && Math.hypot(drag.current[0] - drag.start[0], drag.current[1] - drag.start[1]) >= 5) {
+      drag.moved = true
+    }
+    if (!drag.moved) return
+    const viewport = this.canvas.getBoundingClientRect()
+    const rect = screenRectFromPoints(drag.start, drag.current)
+    const leftToRight = drag.current[0] >= drag.start[0]
+    this.selectionMarquee.className = `selection-marquee ${leftToRight ? 'selection-marquee-window' : 'selection-marquee-crossing'}`
+    this.selectionMarquee.style.left = `${rect.left - viewport.left}px`
+    this.selectionMarquee.style.top = `${rect.top - viewport.top}px`
+    this.selectionMarquee.style.width = `${rect.right - rect.left}px`
+    this.selectionMarquee.style.height = `${rect.bottom - rect.top}px`
+    this.selectionMarquee.hidden = false
+    this.invalidate()
+  }
+
+  private finishSelectionDrag(event: PointerEvent) {
+    const drag = this.selectionDrag
+    if (!drag || drag.pointerId !== event.pointerId) return false
+    drag.current = [event.clientX, event.clientY]
+    this.selectionDrag = null
+    this.selectionMarquee.hidden = true
+    if (drag.moved) {
+      const rect = screenRectFromPoints(drag.start, drag.current)
+      this.selectInScreenRect(rect, drag.current[0] < drag.start[0], drag.additive)
+    } else {
+      const picked = this.pickEntityAt(event.clientX, event.clientY)
+      useEditor.getState().select(picked?.entity.id ?? null, drag.additive)
+    }
+    this.invalidate()
+    return true
+  }
+
+  private cancelSelectionDrag() {
+    this.selectionDrag = null
+    this.selectionMarquee.hidden = true
+    this.invalidate()
   }
 
   private pickWallAt(clientX: number, clientY: number): WallRayHit | null {
@@ -4081,8 +4181,14 @@ export class EditorScene {
         this.startHandleDrag(handle, event)
         return
       }
-      const picked = this.pickEntityAt(event.clientX, event.clientY)
-      useEditor.getState().select(picked?.entity.id ?? null, event.ctrlKey || event.metaKey)
+      this.selectionDrag = {
+        pointerId: event.pointerId,
+        start: [event.clientX, event.clientY],
+        current: [event.clientX, event.clientY],
+        additive: event.ctrlKey || event.metaKey,
+        moved: false,
+      }
+      try { this.canvas.setPointerCapture(event.pointerId) } catch { /* The pointer may already have been released. */ }
       return
     }
     if (tool === 'erase') {
@@ -4154,7 +4260,7 @@ export class EditorScene {
   }
 
   private onPointerMove = (event: PointerEvent) => {
-    if (event.altKey || (event.buttons & 4) !== 0) {
+    if ((event.altKey && !this.selectionDrag) || (event.buttons & 4) !== 0) {
       this.pendingPointerEvent = null
       return
     }
@@ -4179,6 +4285,10 @@ export class EditorScene {
   }
 
   private processPointerMove = (event: PointerEvent) => {
+    if (this.selectionDrag) {
+      this.updateSelectionMarquee(event)
+      return
+    }
     if (event.altKey) return
     if (this.state.tool !== 'select' || this.handleDrag) this.invalidate()
     this.shiftDown = event.shiftKey
@@ -4274,6 +4384,7 @@ export class EditorScene {
 
   private onPointerCancel = () => {
     this.pendingPointerEvent = null
+    if (this.selectionDrag) this.cancelSelectionDrag()
     if (this.handleDrag && this.handleDragHistory) this.restoreDrag()
     this.cancelDrafts()
   }
@@ -4282,6 +4393,7 @@ export class EditorScene {
     this.invalidate()
     if (this.activePointerId !== null && this.activePointerId !== event.pointerId) return
     this.flushPointerMove()
+    if (this.finishSelectionDrag(event)) return
     if (this.slabDrag) {
       this.finishSlabDrag()
       this.releasePointer()
@@ -4298,7 +4410,7 @@ export class EditorScene {
   }
 
   private onPointerLeave = () => {
-    if (this.slabDrag || this.planDrag || this.handleDrag) return
+    if (this.slabDrag || this.planDrag || this.handleDrag || this.selectionDrag) return
     this.hasPointer = false
     this.fixedRoom = null
     this.openingPreview = null
@@ -4396,6 +4508,7 @@ export class EditorScene {
         return
       }
       if (this.handleDrag) this.onPointerCancel()
+      else if (this.selectionDrag) this.cancelSelectionDrag()
       else if (this.measurement || this.spatialMeasure || this.wallDraft || this.pathDraft || this.slabDrag || this.planDrag) this.cancelDrafts()
       else if (this.state.settings.planMode) useEditor.getState().patchSettings({ planMode: false })
       else if (this.state.buildingSession) {

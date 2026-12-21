@@ -2370,6 +2370,27 @@ input[type="range"]::-webkit-slider-thumb {
   pointer-events: none;
 }
 
+.selection-marquee {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.selection-marquee[hidden] {
+  display: none;
+}
+
+.selection-marquee-window {
+  border: 1px solid #f2f2f2;
+  background: #ffffff18;
+}
+
+.selection-marquee-crossing {
+  border: 1px dashed #d0d0d0;
+  background: #bdbdbd20;
+}
+
 .dimension-hit, .dimension-edit {
   position: absolute;
   z-index: 2;
