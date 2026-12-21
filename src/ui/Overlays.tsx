@@ -260,10 +260,14 @@ export function Toasts() {
 }
 
 const SHORTCUTS = [
+  { icon: Keyboard, keys: 'Ctrl / ⌘ + C / X / V', text: '复制 / 剪切 / 粘贴选中构件' },
+  { icon: Keyboard, keys: 'Ctrl / ⌘ + A', text: '全选当前楼层构件' },
+  { icon: Keyboard, keys: 'Ctrl / ⌘ + D', text: '直接创建副本' },
+  { icon: Keyboard, keys: 'Ctrl / ⌘ + Z / Shift + Z', text: '撤销 / 重做' },
   { icon: Grid3X3, keys: '数字 + Enter', text: '绘墙时指定长度，单位取自顶部工具栏' },
   { icon: Grid3X3, keys: 'Shift + ↑ / ↓', text: '尺寸框内微调 1 mm，支持 mm、cm、m 后缀' },
   { icon: MousePointer2, keys: '左键', text: '选择 / 放置 / 添加控制点' },
-  { icon: MousePointer2, keys: 'Alt + 左键拖动', text: '平移视图' },
+  { icon: MousePointer2, keys: 'Alt + 左键拖动', text: '沿当前画面左右、上下平移视图' },
   { icon: MousePointer2, keys: 'Alt + 右键拖动', text: '旋转视角' },
   { icon: Move3d, keys: 'W A S D', text: '移动相机 · 滚轮缩放' },
   { icon: Route, keys: 'R', text: '旋转放置预览 / 选中构件' },

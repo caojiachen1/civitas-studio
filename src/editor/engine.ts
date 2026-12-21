@@ -1,3 +1,4 @@
+import { handleEditShortcut } from './shortcuts'
 import { BuildingCache, type ShellView } from './buildingCache'
 import { ObjectInstances } from './objectInstances'
 import { stairContinuations } from './circulation'
@@ -698,7 +699,7 @@ export class EditorScene {
           const model = this.modelForEntity(entity)
           const result = model ? checkObjectPlacement(
             model, entity.x, entity.z, entity.rot, entity.scale, entity.levelId,
-            all, this.footprints, entity.id, entity, rigidIds,
+            all, this.footprints, entity.id, entity, rigidIds, this.state.doc.levels,
           ) : null
           if (result && !result.valid) { reason = result.reason; break }
         } else if (entity.kind === 'building') {
@@ -750,6 +751,7 @@ export class EditorScene {
           this.footprints,
           entity.id,
           entity,
+          undefined, this.state.doc.levels,
         )
         valid = result.valid
         reason = result.reason
@@ -2966,7 +2968,7 @@ export class EditorScene {
       levelId,
       Object.values(this.state.doc.entities),
       this.footprints,
-      undefined, { ...shape, offsetY },
+      undefined, { ...shape, offsetY }, undefined, this.state.doc.levels,
     )
   }
 
@@ -3284,7 +3286,7 @@ export class EditorScene {
     const snapped = support ?? this.computeObjectSnap([ground.x, ground.z], model)
     const stairSnap = 'stairSnap' in snapped ? snapped.stairSnap : undefined
     const shape = stairSnap?.candidate
-    const offsetY = shape?.offsetY ?? support?.offsetY ?? 0
+    const offsetY = shape?.offsetY ?? support?.offsetY ?? model.mountHeight ?? 0
     this.snapLabel = snapped.label
     const check = support && !support.supported ? {valid: false, reason: '物件超出台面或覆盖水槽'} :
       this.validateObject(model, snapped.x, snapped.z, snapped.rot, this.state.doc.activeLevelId, offsetY, shape)
@@ -3351,7 +3353,7 @@ export class EditorScene {
       this.snapLabel = relational.label
     }
     const check = checkBuildingPlacement(
-      { x, z, rot, width: template.width, depth: template.depth },
+      { x, z, rot, width: template.width, depth: template.depth, balconyDepth:!template.glassy && draft.floors>1 ? 1.5 : 0 },
       this.state.doc.activeLevelId,
       this.allEntities(),
       this.footprints,
@@ -4453,24 +4455,7 @@ export class EditorScene {
     this.invalidate()
     const key = event.key.toLowerCase()
     const ctrl = event.ctrlKey || event.metaKey
-    if (ctrl && key === 'z') {
-      event.preventDefault()
-      this.cancelDrafts()
-      if (event.shiftKey) useEditor.getState().redo()
-      else useEditor.getState().undo()
-      return
-    }
-    if (ctrl && key === 'y') {
-      event.preventDefault()
-      this.cancelDrafts()
-      useEditor.getState().redo()
-      return
-    }
-    if (ctrl && key === 'd') {
-      event.preventDefault()
-      useEditor.getState().duplicateSelected()
-      return
-    }
+    if (handleEditShortcut(event,useEditor.getState(),()=>this.cancelDrafts())) return
     if (ctrl && key === 's') {
       event.preventDefault()
       window.dispatchEvent(new CustomEvent('civitas:save-project'))

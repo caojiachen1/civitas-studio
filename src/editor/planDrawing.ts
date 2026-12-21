@@ -318,7 +318,7 @@ export class PlanDrawing {
     }
     const selected = selectedId ? doc.entities[selectedId] : undefined
     const corners = (selected?.kind === 'object' || selected?.kind === 'slab') && selected.levelId === doc.activeLevelId
-      ? planCorners(doc, selected) : null
+      ? planCorners(doc, selected.kind === 'slab' ? {...selected,outline:undefined} : selected) : null
     for (const id of selectedSet) {
       const entity = doc.entities[id]
       if (!entity || entity.kind === 'opening' || entity.levelId !== doc.activeLevelId) continue

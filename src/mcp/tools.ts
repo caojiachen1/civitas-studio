@@ -365,10 +365,11 @@ function objectFootprints(): Map<string, [number, number]> {
   return footprints
 }
 
-function placeObject(modelId: string, x: number, z: number, rot: number, scale: number, scaleY = 1, offsetY = 0) {
+function placeObject(modelId: string, x: number, z: number, rot: number, scale: number, scaleY = 1, offsetY?: number) {
   const state = useEditor.getState()
   const model = objectModel(modelId)
   if (!model) return { error: `未知 modelId：${modelId}` }
+  offsetY ??= model.mountHeight ?? 0
   const check = checkObjectPlacement(
     model,
     x,
@@ -378,7 +379,7 @@ function placeObject(modelId: string, x: number, z: number, rot: number, scale: 
     state.doc.activeLevelId,
     Object.values(state.doc.entities),
     objectFootprints(),
-    undefined, {scaleY, offsetY},
+    undefined, {scaleY, offsetY}, undefined, state.doc.levels,
   )
   if (!check.valid) return { error: `无法放置：${check.reason}` }
   const entity: ObjectEntity = {
@@ -516,7 +517,7 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
         nextLevelId,
         moved.size ? entities.map(e => moved.get(e.id) ?? e) : entities,
         objectFootprints(),
-        entity.id, {scaleX, scaleY, scaleZ, offsetY},
+        entity.id, {scaleX, scaleY, scaleZ, offsetY}, undefined, state.doc.levels,
       )
       if (!check.valid) return { error: check.reason }
     }
@@ -1630,6 +1631,8 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           stairs: model.stairs ? {rise:model.stairs.rise,risers:model.stairs.risers,going:model.stairs.going,clearWidth:model.stairs.clearWidth,opening:model.stairs.opening} : undefined,
           placement: model.placement,
           wallAlign: Boolean(model.wallAlign),
+          mountHeight: model.mountHeight,
+          exterior: model.exterior,
         }))
         const custom = useEditor.getState().doc.customAssets.map((asset) => ({
           id: asset.id,
@@ -2037,7 +2040,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const scale = num(args.scale, 1, 0.2, 8)
         const scaleY = num(args.scaleY, 1, 0.2, 6)
         const offsetY = num(args.offsetY, 0, -500, 500)
-        if (offsetY !== 0) {
+        if (args.offsetY !== undefined) {
           const center = getEditorScene()?.getView().target ?? [0,0,0]
           const result = placeObject(modelId, x ?? center[0], z ?? center[2], rot, scale, scaleY, offsetY)
           if (!result.entity) return errorResult(result.error)

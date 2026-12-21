@@ -233,7 +233,7 @@ export function getPlainMaterial(color: string, opts?: { roughness?: number; met
   return mat
 }
 
-function partGeometry(part: Part): THREE.BufferGeometry {
+export function partGeometry(part: Part): THREE.BufferGeometry {
   let geo: THREE.BufferGeometry
   switch (part.shape) {
     case 'box': {

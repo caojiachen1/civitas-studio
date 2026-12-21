@@ -7,7 +7,7 @@ import * as THREE from 'three'
 const vite = await createServer({
   configFile: false,
   appType: 'custom',
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
 after(() => vite.close())
@@ -23,6 +23,7 @@ const { cutFloorOpening } = await load('editor/slabHoles')
 const { openingStatus, syncStairOpenings } = await load('editor/stairOpenings')
 const { previewStairStack, stairFloorReference, stairFloorSnap } = await load('editor/stairStack')
 const { containsPanel, panelsIntersect } = await load('editor/floorLayout')
+const { polygonArea, footprintPolygon } = await load('editor/slabOutline')
 const { createBuildingEntity, interiorToWorld, worldToInterior } = await load('editor/buildings')
 const { createPlanRoom, completeLevelRooms, planPlacementError } = await load('editor/plan')
 const { createSampleDocument, SAMPLE_VIEW } = await load('editor/sample')
@@ -634,24 +635,24 @@ test('new storey copies exact independent floor footprints, raises the matching 
   near(get().doc.levels.at(-1).elevation, 6.4)
 })
 
-test('rotated L-shaped walls use real height, preserve the recess and an oblique loop never gets its bounding box', () => {
+test('rotated L-shaped and oblique walls generate exact polygon floors at the real wall height', () => {
   const c = Math.cos(.72), s = Math.sin(.72)
   const transform = ([x,z]) => [5.005+x*c+z*s, -2.123-x*s+z*c]
   const loop = points => points.map((p, i) => ({ ...wall('w'+i, transform(p),transform(points[(i+1)%points.length])), height:3.65 }))
   get().addEntities(loop([[0,0],[8,0],[8,3],[4,3],[4,7],[0,7]]))
   const { slabs } = get().addLevel()
   near(get().doc.levels[1].elevation,3.65)
-  assert.equal(slabs.length,2)
-  near(slabs.reduce((sum,p) => sum+p.w*p.d,0),40)
-  assert.equal(panelsIntersect(...slabs),false)
+  assert.equal(slabs.length,1)
+  near(polygonArea(slabs.map(footprintPolygon)),40)
   const [x,z]=transform([6,5])
   assert.ok(slabs.every(p=>!containsPanel(p,{x,z,w:0,d:0,rot:0})))
   get().undo()
   get().undo()
   get().addEntities(loop([[0,0],[8,0],[5,5]]))
   const result = get().addLevel()
-  assert.equal(result.slabs.length,0)
-  assert.equal(result.warning,true)
+  assert.equal(result.slabs.length,1)
+  near(polygonArea(result.slabs.map(footprintPolygon)),20)
+  assert.equal(result.warning,false)
 })
 
 test('blank floors can be filled once without duplicating slabs, overriding edits or losing redo', () => {
@@ -661,8 +662,9 @@ test('blank floors can be filled once without duplicating slabs, overriding edit
   const existing = {...basePanel,id:'existing',levelId:upper,x:14.5}
   get().addEntity(existing)
   const filled = get().fillFromBelow()
-  assert.equal(filled.slabs.length,1)
-  assert.ok(filled.warning)
+  assert.equal(filled.slabs.length,2)
+  assert.equal(filled.warning,false)
+  assert.ok(!panelsIntersect(filled.slabs[1],existing))
   assert.equal(filled.slabs[0].holes[0].stairId,flight.id)
   assert.equal(get().doc.entities.existing,existing)
   const state=get()
@@ -675,7 +677,7 @@ test('blank floors can be filled once without duplicating slabs, overriding edit
   assert.equal(get().doc.entities.existing, existing)
 })
 
-test('completing an orthogonal L-shaped room adds two exact slabs, never its empty bounding corner', () => {
+test('completing an orthogonal L-shaped room adds one exact polygon slab preserving its empty corner', () => {
   const c=Math.cos(.41), s=Math.sin(.41)
   const transform=([x,z])=>[-8+x*c+z*s,6-x*s+z*c]
   const points=[[0,0],[7,0],[7,3],[3,3],[3,6],[0,6]]
@@ -683,8 +685,8 @@ test('completing an orthogonal L-shaped room adds two exact slabs, never its emp
   get().addEntities(walls)
   const result=completeLevelRooms(get().doc,levelId,get().toolOptions,get().toolOptions.plan)
   const slabs=result.entities.filter(e=>e.kind==='slab')
-  assert.equal(slabs.length,2)
-  near(slabs.reduce((sum,p)=>sum+p.w*p.d,0),30)
+  assert.equal(slabs.length,1)
+  near(polygonArea(slabs.map(footprintPolygon)),30)
   const [x,z]=transform([5,5])
   assert.ok(slabs.every(p=>!containsPanel(p,{x,z,w:0,d:0,rot:0})))
 })

@@ -1274,7 +1274,7 @@ function SlabPanel() {
       <PanelHeading
         eyebrow="SURFACE"
         title="楼板与平台"
-        subtitle="拖拽绘制矩形楼板、室内地面或户外木平台。"
+        subtitle="按房间轮廓自动铺设不规则楼板，也可拖拽绘制平台。"
         icon={Layers}
       />
       <ToolLaunch
@@ -1284,7 +1284,10 @@ function SlabPanel() {
         icon={Layers}
         onClick={() => setTool('slab')}
       />
-      <div className="button-row"><FillFromBelow /></div>
+      <div className="button-row"><FillFromBelow /><button type="button" className="soft-button" data-automation-id="fill-room-slabs" onClick={() => {
+        const result=useEditor.getState().fillRooms()
+        useRuntime.getState().toast(result.message, result.warning ? 'warn' : 'success')
+      }}>按本层房间生成楼板</button></div>
       <p className="micro-hint">按下层位置、尺寸和旋转角补板。已有楼板可在属性中对齐下层。</p>
       <Section title="面层材质">
         <div className="slab-style-grid">

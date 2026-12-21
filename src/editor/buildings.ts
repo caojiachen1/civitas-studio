@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { getModel } from '../models/registry'
+import { createModelObject } from '../models/kit'
 import { stairOpening } from './circulation'
 import { wallJoints } from './wallJoints'
 import { buildWall } from './builders/walls'
@@ -300,8 +301,20 @@ export function createTemplateInterior(
     if (floor === 0 && doorFits) {
       entities.push(makeOpening('door', entranceWall, doorStyle.id, entranceOffset, doorStyle.width, doorStyle.height, 0))
     }
+    const balconyWall = !template.glassy && floor>0 ? exterior[3] : undefined
+    if (balconyWall) {
+      const center=halfW/2, depth=1.5, width=Math.min(3.6,halfW-.5)
+      entities.push(makeOpening('door',balconyWall,'sliding',wallLength(balconyWall)/2,1.8,2.3,0))
+      entities.push({id:bid('balcony-slab'),kind:'slab',levelId:level.id,x:center,z:z1+depth/2,w:width,d:depth,rot:0,thickness:.2,style:'deck'})
+      const rail=(x:number,z:number,rot:number,length:number):ObjectEntity=>({
+        id:bid('balcony-rail'),kind:'object',levelId:level.id,modelId:'balcony-railing',x,z,rot,scale:1,scaleX:length/1.6,
+      })
+      entities.push(rail(center,z1+depth-.03,0,width),rail(center-width/2+.03,z1+depth/2,Math.PI/2,depth),rail(center+width/2-.03,z1+depth/2,Math.PI/2,depth))
+    }
     for (const wall of exterior) {
-      if (floor === 0 && wall.id === entranceWall.id) {
+      if (wall.id===balconyWall?.id) {
+        addWindows(entities,wall,template,wallLength(wall)/2,windowStyle)
+      } else if (floor === 0 && wall.id === entranceWall.id) {
         addWindows(entities, wall, template, doorFits ? entranceOffset : null, windowStyle)
       } else {
         addWindows(entities, wall, template, null, windowStyle)
@@ -597,6 +610,13 @@ export function buildBuildingShell(building: BuildingEntity): THREE.Group {
     } else if (entity.kind === 'slab') {
       const level = levelById.get(entity.levelId)
       source.add(buildSlab(entity, level?.elevation ?? 0))
+    } else if (entity.kind === 'object' && getModel(entity.modelId)?.exterior) {
+      const model=getModel(entity.modelId)!
+      const group=createModelObject(model)
+      group.position.set(entity.x,(levelById.get(entity.levelId)?.elevation ?? 0)+(entity.offsetY??0),entity.z)
+      group.rotation.y=entity.rot
+      group.scale.set(entity.scale*(entity.scaleX??1),entity.scale*(entity.scaleY??1),entity.scale*(entity.scaleZ??1))
+      source.add(group)
     } else if (entity.kind === 'roof') {
       source.add(buildRoof(entity))
     }

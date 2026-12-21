@@ -1,9 +1,10 @@
+import { getModel } from '../models/registry'
 import * as THREE from 'three'
 import { buildBuildingShell } from './buildings'
 import type { BuildingEntity } from './types'
 
-// The shell builder consumes only external walls, their openings, roofs and
-// slabs. Normalise generated IDs, retaining the wall/level relationships.
+// The shell includes exterior walls, openings, slabs, roofs and exterior models.
+// Normalise generated IDs, retaining the wall/level relationships.
 export function shellKey(b: BuildingEntity) {
   const { levels, shellWallIds, entities } = b.interior
   const floors = new Map(levels.map((l,i) => [l.id,i]))
@@ -12,6 +13,8 @@ export function shellKey(b: BuildingEntity) {
   for (const e of Object.values(entities)) {
     if (e.kind === 'opening' && walls.has(e.wallId)) {
       parts.push({ ...e, id: undefined, wallId: walls.get(e.wallId) })
+    } else if (e.kind==='object' && getModel(e.modelId)?.exterior) {
+      parts.push({...e,id:undefined,levelId:floors.get(e.levelId)})
     } else if (e.kind === 'slab') {
       parts.push({ ...e, id: undefined, levelId: floors.get(e.levelId),
         holes: e.holes?.map(hole => ({ ...hole, id: undefined, stairId: undefined })) })

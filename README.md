@@ -233,10 +233,22 @@ The API is desktop-only: in `npm run dev` (browser) the panel reports that the M
 | Esc | Cancel current operation / return to Select |
 | Delete | Delete selected component |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| Ctrl+D | Duplicate selected component |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste the selection, including hosted doors and windows |
+| Ctrl+A | Select all components on the active level |
+| Ctrl+D | Duplicate selected components while retaining the clipboard |
 | Ctrl+S / Ctrl+O | Save / open project |
 | Ctrl+K | Open the AI Copilot |
 | F | Focus selection |
+
+On macOS, use Cmd for these editing shortcuts. Text fields retain their native copy, paste and selection behavior. The scene clipboard lasts for the current app session. Each paste creates an independent copy on the active floor, offset by another 0.7 m along X and Z, and can be undone in one step. Alt-left and middle-button dragging pan along the current camera's screen axes, including vertical movement in perspective views.
+
+### Irregular floors and balconies
+
+In the slab panel, **按本层房间生成楼板** merges closed room outlines, including concave and diagonal plans, and fills uncovered areas while preserving existing slabs. Adjacent rooms share a polygon floor and disconnected areas receive separate slabs. The room completion action and inherited upper floors use the same polygon geometry. Outlines retain their shape through rotation, dimension edits, project saving and floor copies. Manual and automatic stair openings must fit inside the actual contour.
+
+New villa and townhouse templates include projecting upper-floor balconies with sliding doors, deck slabs and three-sided railings. Exterior models remain visible in the city shell, and structural railings follow floor copies. Saved buildings keep their existing geometry. The catalog also provides a square dining table, balcony platform, railing, compact table and chair, landscape wall art and a stylized family portrait. Wall art snaps to walls and starts at a suitable mounting height, adjustable in the Inspector.
+
+Object placement uses the rendered part triangles and loaded imported meshes for collision checks. Concave corners, gaps between parts and open cavities remain available. Face contact is permitted, while penetration and full containment count as overlap. Missing imported geometry contributes no invisible collision proxy.
 
 ## Project layout
 

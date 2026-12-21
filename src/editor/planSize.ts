@@ -1,3 +1,4 @@
+import { footprintPolygon } from './slabOutline'
 import { getModel } from '../models/registry'
 import { objectScale } from './objectSize'
 import type { EditorDocument, Entity, ObjectEntity, SlabEntity, Vec2 } from './types'
@@ -18,6 +19,7 @@ export function footprintOf(doc: EditorDocument, e: ObjectEntity) {
 
 // Same local basis as the model's rotation around world Y, independent of mesh trim.
 export function planCorners(doc: EditorDocument, e: ObjectEntity | SlabEntity): Vec2[] | null {
+  if (e.kind === 'slab' && e.outline) return footprintPolygon(e)[0]
   const footprint = e.kind === 'object' ? footprintOf(doc, e) : [e.w, e.d]
   if (!footprint) return null
   const [sx,, sz] = e.kind === 'object' ? objectScale(e) : [1,1,1]

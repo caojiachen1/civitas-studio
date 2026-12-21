@@ -1,6 +1,9 @@
+import { buildingFootprint } from './buildingFootprint'
 import { getModel } from '../models/registry'
 import type { ObjectShape } from './objectSize'
-import type { Entity, ModelDef, ObjectEntity, PathEntity, Vec2, WallEntity } from './types'
+import type { Entity, Level, ModelDef, ObjectEntity, PathEntity, Vec2, WallEntity } from './types'
+import { collidersOverlap, entityCollider, modelCollider, wallCollider } from './modelCollision'
+import { stairContinuations } from './circulation'
 import {
   distanceToPathCenter,
   dist2,
@@ -162,6 +165,7 @@ export function checkObjectPlacement(
   ignoreId?: string,
   shape: ObjectShape = {},
   ignoreCollisions?: ReadonlySet<string>,
+  levels?: Level[],
 ): CheckResult {
   if (![x, z, rot, shape.offsetY ?? 0].every(Number.isFinite) ||
       ![scale, shape.scaleX ?? 1, shape.scaleY ?? 1, shape.scaleZ ?? 1].every(v => Number.isFinite(v) && v > 0)) {
@@ -180,25 +184,33 @@ export function checkObjectPlacement(
   if (model.noCollide) return OK
   const obb = objectOBB(x, z, rot, model.footprint[0], model.footprint[1], scale, shape)
   const bottom = shape.offsetY ?? 0
-  const top = bottom + model.height * scale * (shape.scaleY ?? 1)
+  const candidateId = ignoreId ?? '__collision_preview__'
+  const continued = levels && (model.stairs?.terminalGuard || entities.some(e => e.kind === 'object' && getModel(e.modelId)?.stairs?.terminalGuard))
+    ? stairContinuations({ levels, entities: Object.fromEntries([
+      ...entities.filter(e => e.id !== candidateId).map(e => [e.id,e] as const),
+      [candidateId, { id:candidateId, kind:'object', modelId:model.id, levelId,x,z,rot,scale,...shape }],
+    ]) }) : undefined
+  const candidate = modelCollider(model, x, z, rot, scale, shape, continued?.has(candidateId))
   for (const entity of entities) {
     if (entity.id === ignoreId || ignoreCollisions?.has(entity.id)) continue
     if (entity.kind === 'object' && entity.levelId === levelId) {
-      const fp = footprints.get(entity.modelId)
-      if (!fp) continue
       const def = getModel(entity.modelId)
       if (def?.noCollide) continue
+      const fp = def?.footprint ?? footprints.get(entity.modelId)
       const otherBottom = entity.offsetY ?? 0
-      const otherTop = otherBottom + (def?.height ?? Infinity) * entity.scale * (entity.scaleY ?? 1)
-      if (bottom >= otherTop - 0.0001 || top <= otherBottom + 0.0001) continue
-      const other = objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity)
-      if (def?.worktop && Math.abs(bottom - otherBottom - def.worktop * entity.scale * (entity.scaleY ?? 1)) <= 0.00051 && onWorktop(other, def, obb)) continue
-      if (model.worktop && Math.abs(otherBottom - bottom - model.worktop * scale * (shape.scaleY ?? 1)) <= 0.00051 && onWorktop(obb, model, other)) continue
-      if (obbOverlap(obb, other, -0.012)) return { valid: false, reason: '与已有物件重叠' }
+      // Retain the explicit support rule for worktops, sinks and tap bases.
+      // Successful support still checks the geometry above the work surface.
+      if (fp) {
+        const other = objectOBB(entity.x, entity.z, entity.rot, fp[0], fp[1], entity.scale, entity)
+        if (obbOverlap(obb, other)) {
+          if (def?.worktop && Math.abs(bottom - otherBottom - def.worktop * entity.scale * (entity.scaleY ?? 1)) <= 0.00051 && !onWorktop(other, def, obb)) return { valid: false, reason: '物品超出台面或与水槽冲突' }
+          if (model.worktop && Math.abs(otherBottom - bottom - model.worktop * scale * (shape.scaleY ?? 1)) <= 0.00051 && !onWorktop(obb, model, other)) return { valid: false, reason: '物品超出台面或与水槽冲突' }
+        }
+      }
+      if (collidersOverlap(candidate, entityCollider(entity, continued?.has(entity.id)))) return { valid: false, reason: '与已有物件重叠' }
     }
     if (entity.kind === 'wall' && entity.levelId === levelId) {
-      if (bottom >= entity.height || top <= 0) continue
-      if (obbOverlap(obb, wallOBB(entity), -0.025)) return { valid: false, reason: '与墙体碰撞' }
+      if (collidersOverlap(candidate, wallCollider(entity, entities, candidate))) return { valid: false, reason: '与墙体碰撞' }
     }
   }
   return OK
@@ -278,25 +290,26 @@ function pointInOBB(x: number, z: number, obb: OBB, margin: number): boolean {
 }
 
 export function checkBuildingPlacement(
-  building: { x: number; z: number; rot: number; width: number; depth: number },
+  building: Parameters<typeof buildingFootprint>[0],
   levelId: string,
   entities: Entity[],
   footprints: Map<string, [number, number]>,
   ignoreId?: string,
   ignoreCollisions?: ReadonlySet<string>,
 ): CheckResult {
-  const obb = objectOBB(building.x, building.z, building.rot, building.width, building.depth)
+  const footprint=buildingFootprint(building)
+  const obb = objectOBB(footprint.x, footprint.z, footprint.rot, footprint.w, footprint.d)
   const c = Math.cos(building.rot)
   const s = Math.sin(building.rot)
-  const halfW = building.width / 2
-  const halfD = building.depth / 2
+  const halfW = footprint.w / 2
+  const halfD = footprint.d / 2
   const corners: Vec2[] = [
-    [building.x, building.z],
+    [footprint.x, footprint.z],
     ...([[-1, -1], [1, -1], [1, 1], [-1, 1]] as [number, number][]).map(
       ([sx, sz]) =>
         [
-          building.x + sx * halfW * c + sz * halfD * s,
-          building.z - sx * halfW * s + sz * halfD * c,
+          footprint.x + sx * halfW * c + sz * halfD * s,
+          footprint.z - sx * halfW * s + sz * halfD * c,
         ] as Vec2,
     ),
   ]
@@ -331,7 +344,8 @@ export function checkBuildingPlacement(
       continue
     }
     if (entity.kind === 'building') {
-      if (obbOverlap(obb, objectOBB(entity.x, entity.z, entity.rot, entity.width, entity.depth), 0.3)) {
+      const other=buildingFootprint(entity)
+      if (obbOverlap(obb, objectOBB(other.x, other.z, other.rot, other.w, other.d), 0.3)) {
         return { valid: false, reason: '与已有建筑重叠' }
       }
       continue

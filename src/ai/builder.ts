@@ -159,6 +159,7 @@ export class SceneBuilder {
       this.levelId,
       this.entities,
       this.footprints,
+      undefined, {offsetY:model.mountHeight ?? 0}, undefined, this.doc.levels,
     )
     if (!check.valid) return null
     return this.addRaw<ObjectEntity>({
@@ -166,6 +167,7 @@ export class SceneBuilder {
       kind: 'object',
       levelId: this.levelId,
       modelId,
+      offsetY:model.mountHeight,
       x,
       z,
       rot,

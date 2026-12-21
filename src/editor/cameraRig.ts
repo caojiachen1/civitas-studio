@@ -125,11 +125,9 @@ export class CameraRig {
       this.azimuth -= dx * 0.0062
       this.polar = clamp(this.polar - dy * 0.0052, 0.02, Math.PI - 0.02)
     } else {
-      const scale = this.planLock || this.parallel ? this.metresPerPixel : this.distance * 0.0017
+      const scale = this.metresPerPixel
       const right = new THREE.Vector3().setFromMatrixColumn(this.activeCamera.matrix, 0)
-      right.y = 0
-      right.normalize()
-      const forward = this.panUp()
+      const forward = new THREE.Vector3().setFromMatrixColumn(this.activeCamera.matrix, 1)
       this.target.addScaledVector(right, -dx * scale)
       this.target.addScaledVector(forward, dy * scale)
       this.clampTarget()

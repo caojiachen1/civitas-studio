@@ -1,10 +1,49 @@
 import { PATH_PRESETS, ROOF_STYLES, SLAB_STYLES } from './types'
 import type { BuildingInterior, EditorDocument, Entity, ViewState } from './types'
+import clipping from 'polygon-clipping'
+import { polygonArea } from './slabOutline'
+import type { Vec2 } from './types'
 
 const finite = Number.isFinite
 const positive = (n: number) => finite(n) && n > 0
 const id = (s: string) => typeof s === 'string' && s.length > 0
 const vec = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every(finite)
+
+function validRing(value: unknown): value is Vec2[] {
+  if (!Array.isArray(value) || value.length < 3 || value.length > 10000 ||
+    !value.every(p => vec(p, 2) && p.every((n: number) => Math.abs(n) <= .500001))) return false
+  const ring = value as Vec2[]
+  const cross = (a: Vec2, b: Vec2, c: Vec2) => (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+  for (let i=0; i<ring.length; i++) {
+    const a=ring[i], b=ring[(i+1)%ring.length]
+    if (Math.hypot(a[0]-b[0],a[1]-b[1])<1e-10) return false
+    for (let j=i+2; j<ring.length; j++) {
+      if (i===0 && j===ring.length-1) continue
+      const c=ring[j], d=ring[(j+1)%ring.length]
+      if (Math.max(a[0],b[0])<Math.min(c[0],d[0]) || Math.max(c[0],d[0])<Math.min(a[0],b[0]) ||
+        Math.max(a[1],b[1])<Math.min(c[1],d[1]) || Math.max(c[1],d[1])<Math.min(a[1],b[1])) continue
+      if (cross(a,b,c)*cross(a,b,d)<=0 && cross(c,d,a)*cross(c,d,b)<=0) return false
+    }
+  }
+  return polygonArea([[ring]])>1e-10
+}
+
+function validOutline(slab: Extract<Entity, {kind:'slab'}>) {
+  if (slab.outline === undefined) return slab.voids === undefined
+  if (!validRing(slab.outline)) return false
+  if (slab.voids === undefined) return true
+  if (!Array.isArray(slab.voids) || !slab.voids.every(validRing)) return false
+  try {
+    for (let i=0; i<slab.voids.length; i++) {
+      const hole=slab.voids[i]
+      if (polygonArea(clipping.difference([hole],[slab.outline]))>1e-10) return false
+      if (slab.voids.slice(0,i).some(other=>polygonArea(clipping.intersection([hole],[other]))>1e-10)) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
 
 export function isValidView(value: unknown): value is ViewState {
   const v = value as ViewState
@@ -36,7 +75,7 @@ function validEntity(e: Entity, scene: EditorDocument | BuildingInterior, nested
   if (!positive(e.w) || !positive(e.d)) return false
   if (e.kind === 'roof') return [e.pitch, e.eaveY, e.overhang].every(finite) &&
     ROOF_STYLES.some((s) => s.id === e.style) && ['terracotta', 'slate', 'charcoal', 'copper', 'shingle'].includes(e.finish)
-  return e.kind === 'slab' && positive(e.thickness) && SLAB_STYLES.some((s) => s.id === e.style) &&
+  return e.kind === 'slab' && positive(e.thickness) && validOutline(e) && SLAB_STYLES.some((s) => s.id === e.style) &&
     (e.holes === undefined || (Array.isArray(e.holes) && e.holes.every((h) =>
       h && id(h.id) && (h.stairId === undefined || scene.entities[h.stairId]?.kind === 'object') &&
       positive(h.w) && positive(h.d) && [h.x, h.z, h.rot].every(finite))))

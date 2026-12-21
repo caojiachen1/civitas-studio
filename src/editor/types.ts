@@ -92,6 +92,8 @@ export interface ModelDef {
   height: number
   placement?: PlacementRule
   wallAlign?: boolean
+  mountHeight?: number
+  exterior?: boolean
   noCollide?: boolean
   worktop?: number
   // In local x,z coordinates. Kept clear when placing smaller objects.
@@ -188,6 +190,9 @@ export interface SlabEntity {
   rot: number
   thickness: number
   style: SlabStyle
+  /** Local outline and voids normalized by w/d, so dimension edits scale the contour. */
+  outline?: Vec2[]
+  voids?: Vec2[][]
   holes?: SlabHole[]
 }
 

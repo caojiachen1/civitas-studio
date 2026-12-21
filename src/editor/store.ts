@@ -31,8 +31,9 @@ import { endPoint, wallAngle, type DimensionField } from './precision'
 import { roofEdit } from './builders/roofs'
 import { footprintOf, siteEntity, siteModel } from './planSize'
 import { checkSlabHoles, moveSlabHoles } from './builders/slabs'
-import { buildLevelCopy } from './plan'
-import { adjacentLevel, containsPanel, floorLayout, panelsIntersect } from './floorLayout'
+import { buildLevelCopy, completeLevelRooms } from './plan'
+import { subtractPanel } from './slabOutline'
+import { adjacentLevel, containsPanel, floorLayout } from './floorLayout'
 import { canLinkStair, openingStatus, syncStairOpenings } from './stairOpenings'
 import { previewStairStack, stairStackCandidateChanged, type StairStackApplyResult } from './stairStack'
 import {
@@ -148,6 +149,12 @@ export interface EditorState {
   updateEntity: (id: string, patch: Record<string, unknown>, history?: boolean, deferOpenings?: boolean) => void
   removeEntity: (id: string, history?: boolean) => void
   removeEntities: (ids: string[], history?: boolean) => void
+  clipboard: { entities: Entity[]; elevation: number } | null
+  pasteCount: number
+  copySelected: () => void
+  cutSelected: () => void
+  pasteClipboard: (offset?: Vec2) => void
+  selectAll: () => void
   duplicateSelected: () => void
   alignStairStack: (anchorId: string) => StairStackApplyResult
   undo: () => void
@@ -155,6 +162,7 @@ export interface EditorState {
 
   setActiveLevel: (id: string) => void
   addLevel: (history?: boolean, inheritSlabs?: boolean) => FloorResult
+  fillRooms: () => FloorResult
   fillFromBelow: () => FloorResult
   duplicateLevel: (sourceLevelId: string, options?: { withFurniture?: boolean }) => boolean
   updateLevel: (id: string, patch: Partial<Level>) => void
@@ -235,14 +243,10 @@ function upperFloor(state: EditorState, source: Level, target: Level, create: bo
   const level = create ? { ...target, elevation: source.elevation + step } : target
   const existing = Object.values(state.doc.entities).filter((e): e is SlabEntity => e.kind === 'slab' && e.levelId === level.id)
   const added: SlabEntity[] = []
-  let conflicts = 0
   for (const panel of layout?.panels ?? []) {
-    if (existing.some(s => containsPanel(s, panel)) || added.some(s => containsPanel(s, panel))) continue
-    if (existing.some(s => panelsIntersect(s, panel)) || added.some(s => panelsIntersect(s, panel))) {
-      conflicts++
-      continue
+    for (const part of subtractPanel(panel,[...existing,...added])) {
+      added.push({ ...panel, ...part, kind:'slab', id:uid('slab'), levelId:level.id })
     }
-    added.push({ ...panel, kind: 'slab', id: uid('slab'), levelId: level.id })
   }
   const entities = liftBuildingRoofs(state, level, source.elevation, added)
   for (const slab of added) entities[slab.id] = slab
@@ -259,11 +263,9 @@ function upperFloor(state: EditorState, source: Level, target: Level, create: bo
   const warnings: string[] = []
   if (!inherit) notes.push('空白层')
   else if (slabs.length) notes.push(`沿用${source.name}轮廓铺设 ${slabs.length} 块楼板`)
-  else if (!layout?.panels.length) warnings.push('下层缺少可用楼板或闭合直角墙环')
-  else if (!conflicts) notes.push('已有楼板覆盖下层轮廓')
+  else if (!layout?.panels.length) warnings.push('下层缺少可用楼板或闭合墙环')
+  else notes.push('已有楼板覆盖下层轮廓')
   if (holes) notes.push(`自动开洞 ${holes} 处`)
-  if (conflicts) warnings.push(`跳过 ${conflicts} 处重叠，请选中已有板对齐`)
-  if (layout?.unsupported) warnings.push('斜边墙环需手动铺板')
   if (create && layout?.mixedHeights) warnings.push(`墙高不一，按主要墙高 ${step} m 加层`)
   if (issue && canLinkStair(issue)) warnings.push(openingStatus(doc, issue)!.text)
   const result = { slabs, message: [...notes, ...warnings].join(' · '), warning: !!warnings.length }
@@ -850,52 +852,69 @@ export const useEditor = create<EditorState>()((set, get) => ({
     })
   },
 
+  clipboard: null,
+  pasteCount: 0,
+  copySelected: () => {
+    const s=get()
+    const ids=groupSelectionIds(s.selectedIds.length?s.selectedIds:s.selectedId?[s.selectedId]:[],s.doc.entities)
+    const selected=new Set(ids)
+    const entities=Object.values(s.doc.entities).filter(e=>selected.has(e.id) || (e.kind==='opening' && selected.has(e.wallId)))
+    if (entities.length) set({clipboard:{entities:structuredClone(entities),elevation:s.doc.levels.find(l=>l.id===s.doc.activeLevelId)?.elevation??0},pasteCount:0})
+  },
+  cutSelected: () => {
+    const s=get()
+    if (!s.selectedIds.length && !s.selectedId) return
+    s.copySelected()
+    if (get().clipboard) s.removeEntities(get().clipboard!.entities.map(e=>e.id))
+  },
+  selectAll: () => {
+    const s=get()
+    s.selectMany(s.doc.entityOrder.filter(id=>{
+      const e=s.doc.entities[id]
+      return e.kind!=='opening' && e.levelId===s.doc.activeLevelId
+    }))
+  },
+  pasteClipboard: (translation) => {
+    const s=get(), clipboard=s.clipboard
+    if (!clipboard?.entities.length) return
+    const offset=.7*(s.pasteCount+1)
+    const [dx,dz]=translation??[offset,offset]
+    const elevation=(s.doc.levels.find(l=>l.id===s.doc.activeLevelId)?.elevation??0)-clipboard.elevation
+    const ids=new Map(clipboard.entities.map(e=>[e.id,uid(e.kind)]))
+    const copies=structuredClone(clipboard.entities).map((e):Entity=>{
+      const id=ids.get(e.id)!
+      if (e.kind==='opening') return {...e,id,wallId:ids.get(e.wallId)!}
+      const base={...e,id,levelId:s.doc.activeLevelId}
+      if (base.kind==='wall') return {...base,a:[base.a[0]+dx,base.a[1]+dz],b:[base.b[0]+dx,base.b[1]+dz]}
+      if (base.kind==='path') return {...base,points:base.points.map(([x,z])=>[x+dx,z+dz])}
+      base.x+=dx
+      base.z+=dz
+      if (base.kind==='roof') base.eaveY+=elevation
+      if (base.kind==='building') base.name+= ' 副本'
+      if (base.kind==='slab' && e.kind==='slab') base.holes=moveSlabHoles(e,base)?.filter(h=>!h.stairId).map(h=>({...h,id:uid('hole')}))
+      return base
+    })
+    s.beginHistory('粘贴')
+    s.addEntities(copies,false)
+    const selectedIds=copies.filter(e=>e.kind!=='opening').map(e=>e.id)
+    set({selectedId:selectedIds.at(-1)??null,selectedIds,pasteCount:s.pasteCount+1,tool:'select',activeModelId:null})
+  },
   duplicateSelected: () => {
-    const s = get()
-    const sourceIds = s.selectedIds.length ? s.selectedIds : s.selectedId ? [s.selectedId] : []
-    const transformIds = sourceIds.length > 1 ? groupSelectionIds(sourceIds, s.doc.entities) : sourceIds
-    const sources = transformIds.map(id => s.doc.entities[id]).filter((entity): entity is Entity => Boolean(entity && entity.kind !== 'opening'))
-    if (!sources.length) return
-    s.beginHistory('复制')
-    const copies: Entity[] = []
-    const wallCopies = new Map<string, string>()
-    const selectedWallIds = new Set(sources.filter((entity): entity is WallEntity => entity.kind === 'wall').map(entity => entity.id))
-    const copyIds: string[] = []
-    for (const source of sources) {
-      const clone = structuredClone(source)
-      clone.id = uid(source.kind)
-      if (clone.kind === 'object') {
-        clone.x += 0.7
-        clone.z += 0.7
-      } else if (clone.kind === 'slab' || clone.kind === 'roof') {
-        clone.x += 0.7
-        clone.z += 0.7
-        if (source.kind === 'slab' && clone.kind === 'slab') {
-          clone.holes = moveSlabHoles(source, clone)?.filter(h => !h.stairId).map((hole) => ({ ...hole, id: uid('hole') }))
-        }
-      } else if (clone.kind === 'building') {
-        const offset = sources.length === 1 ? clone.width + 4 : 0.7
-        clone.x += offset
-        clone.z += sources.length === 1 ? 0 : 0.7
-        clone.name = `${clone.name} 副本`
-      } else if (clone.kind === 'wall') {
-        wallCopies.set(source.id, clone.id)
-        clone.a = [clone.a[0] + 0.7, clone.a[1] + 0.7]
-        clone.b = [clone.b[0] + 0.7, clone.b[1] + 0.7]
-      } else if (clone.kind === 'path') {
-        clone.points = clone.points.map((p) => [p[0] + 0.7, p[1] + 0.7] as [number, number])
-      }
-      copies.push(clone)
-      copyIds.push(clone.id)
+    const previous=get().clipboard, count=get().pasteCount
+    get().copySelected()
+    if (get().clipboard!==previous) {
+      const sources=get().clipboard!.entities
+      const building=sources.length===1 && sources[0].kind==='building' ? sources[0] : null
+      get().pasteClipboard(building?[building.width+4,0]:undefined)
     }
-    for (const entity of Object.values(s.doc.entities)) {
-      if (entity.kind === 'opening' && selectedWallIds.has(entity.wallId)) {
-        const wallId = wallCopies.get(entity.wallId)
-        if (wallId) copies.push({ ...entity, id: uid('opening'), wallId })
-      }
-    }
-    s.addEntities(copies, false)
-    useEditor.setState({ selectedId: copyIds.at(-1) ?? null, selectedIds: copyIds })
+    set({clipboard:previous,pasteCount:count})
+  },
+  fillRooms: () => {
+    const s=get()
+    const result=completeLevelRooms(s.doc,s.doc.activeLevelId,s.toolOptions,{...s.toolOptions.plan,autoSlab:true,autoDoor:false,autoWindow:false,autoRoof:false})
+    const slabs=result.entities.filter((e):e is SlabEntity=>e.kind==='slab')
+    if(slabs.length) s.addEntities(slabs)
+    return {slabs,message:slabs.length?`已按房间轮廓补齐 ${slabs.length} 块楼板`:result.rooms?'现有楼板已覆盖所有房间':'请先用墙围合房间',warning:!result.rooms}
   },
 
   alignStairStack: (anchorId) => {

@@ -15,7 +15,9 @@ import {
 import { checkOpeningPlacement, checkWallPlacement } from './validation'
 import { pointInPolygon, pointSegmentDistance } from './geom'
 import { levelRooms, type DetectedRoom } from './builders/rooms'
-import { panelsIntersect, roomPanels } from './floorLayout'
+import { roomPanels } from './floorLayout'
+import { uncoveredPanels } from './slabOutline'
+import { getModel } from '../models/registry'
 
 export interface PlanRect {
   x: number
@@ -51,26 +53,6 @@ function makeWall(levelId: string, a: Vec2, b: Vec2, defaults: PlacementDefaults
     height: defaults.wall.height,
     thickness: defaults.wall.thickness,
     color: defaults.wall.color,
-  }
-}
-
-function makeSlab(
-  levelId: string,
-  rect: PlanRect,
-  defaults: PlacementDefaults,
-  rot = 0,
-): SlabEntity {
-  return {
-    id: plannedId('plan-slab'),
-    kind: 'slab',
-    levelId,
-    x: rect.x,
-    z: rect.z,
-    w: rect.w,
-    d: rect.d,
-    rot,
-    thickness: defaults.slab.thickness,
-    style: defaults.slab.style,
   }
 }
 
@@ -221,13 +203,12 @@ export function createPlanRoom(
     }
   }
 
-  const duplicateSlab = Object.values(doc.entities).some(
-    (entity) =>
-      entity.kind === 'slab' &&
-      entity.levelId === level.id &&
-      panelsIntersect(entity, { ...rect, rot: 0 }),
-  )
-  if (options.autoSlab && !duplicateSlab) entities.push(makeSlab(level.id, rect, defaults))
+  if (options.autoSlab) {
+    const existing=Object.values(doc.entities).filter((e):e is SlabEntity=>e.kind==='slab' && e.levelId===level.id)
+    for (const panel of uncoveredPanels([{...rect,rot:0}],existing)) {
+      entities.push({...panel,...defaults.slab,id:plannedId('plan-slab'),kind:'slab',levelId:level.id})
+    }
+  }
   if (options.autoRoof && topLevel) {
     const duplicateRoof = Object.values(doc.entities).some(
       (entity) =>
@@ -273,6 +254,13 @@ export function completeLevelRooms(
   )
   const roomWallIds = new Set(walls.map((wall) => wall.id))
 
+  if (options.autoSlab) {
+    for (const panel of uncoveredPanels(rooms.flatMap(roomPanels),slabs)) {
+      const slab: SlabEntity = { ...panel, ...defaults.slab, id:plannedId('plan-slab'), kind:'slab', levelId }
+      result.entities.push(slab)
+      result.slabs++
+    }
+  }
   for (const room of rooms) {
     result.rooms++
     const inside = (x: number, z: number) => pointInPolygon(x, z, room.polygon)
@@ -281,15 +269,6 @@ export function completeLevelRooms(
       z: room.rect.center[1],
       w: room.rect.width,
       d: room.rect.depth,
-    }
-    if (options.autoSlab) {
-      for (const panel of roomPanels(room)) {
-        if (slabs.some(s => panelsIntersect(s, panel))) continue
-        const slab = makeSlab(levelId, panel, defaults, panel.rot)
-        slabs.push(slab)
-        result.entities.push(slab)
-        result.slabs++
-      }
     }
     if (
       options.autoRoof &&
@@ -364,7 +343,8 @@ export function buildLevelCopy(
     } else if (entity.kind === 'slab' && entity.levelId === sourceLevelId) {
       const holes = entity.holes?.filter(h => !h.stairId).map(h => ({ ...h, id: plannedId('hole') }))
       copies.push({ ...entity, id: plannedId('plan-slab'), levelId: targetLevelId, holes })
-    } else if (withFurniture && entity.kind === 'object' && entity.levelId === sourceLevelId) {
+    } else if (entity.kind === 'object' && entity.levelId === sourceLevelId &&
+      (withFurniture || (getModel(entity.modelId)?.exterior && getModel(entity.modelId)?.category === 'structure'))) {
       copies.push({ ...entity, id: plannedId('plan-object'), levelId: targetLevelId })
     }
   }

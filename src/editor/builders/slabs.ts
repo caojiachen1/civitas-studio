@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { SlabEntity, SlabHole, SlabStyle } from '../types'
 import { obbOverlap } from '../geom'
+import { polygonContains } from '../slabOutline'
 import { SLAB_STYLES } from '../types'
 
 const bodyMaterials = new Map<SlabStyle, THREE.MeshStandardMaterial>()
@@ -186,6 +187,9 @@ function holeCorners(hole: LocalHole): THREE.Vector2[] {
 }
 
 function isInsideSlab(hole: LocalHole, entity: SlabEntity): boolean {
+  if (entity.outline) {
+    return polygonContains(entity, {x: entity.x + hole.cx*Math.cos(entity.rot)+hole.cz*Math.sin(entity.rot), z:entity.z-hole.cx*Math.sin(entity.rot)+hole.cz*Math.cos(entity.rot), w:hole.w+.002,d:hole.d+.002,rot:entity.rot+hole.rot})
+  }
   const halfW = entity.w / 2
   const halfD = entity.d / 2
   return holeCorners(hole).every(
@@ -230,7 +234,7 @@ export function checkSlabHoles(slab: SlabEntity): string | null {
 }
 
 function slabShape(entity: SlabEntity): { shape: THREE.Shape; holes: number } {
-  const outer = [
+  const outer = entity.outline ? entity.outline.map(([x,z])=>new THREE.Vector2(x*entity.w,-z*entity.d)) : [
     new THREE.Vector2(-entity.w / 2, entity.d / 2),
     new THREE.Vector2(entity.w / 2, entity.d / 2),
     new THREE.Vector2(entity.w / 2, -entity.d / 2),
@@ -239,6 +243,12 @@ function slabShape(entity: SlabEntity): { shape: THREE.Shape; holes: number } {
   if (THREE.ShapeUtils.isClockWise(outer)) outer.reverse()
   const shape = new THREE.Shape(outer)
   let count = 0
+  for (const ring of entity.voids ?? []) {
+    const points=ring.map(([x,z])=>new THREE.Vector2(x*entity.w,-z*entity.d))
+    if (!THREE.ShapeUtils.isClockWise(points)) points.reverse()
+    shape.holes.push(new THREE.Path(points))
+    count++
+  }
   for (const raw of entity.holes ?? []) {
     if (raw.w <= 0.05 || raw.d <= 0.05) continue
     const hole = localHole(entity, raw)
@@ -280,7 +290,7 @@ export function buildSlab(entity: SlabEntity, elevation: number): THREE.Group {
   const tile = entity.style === 'slate' ? 3.6 : entity.style === 'tile' ? 4 : entity.style === 'wood' || entity.style === 'oak' ? 2.2 : entity.style === 'deck' ? 2.4 : 3.5
   const { shape, holes } = slabShape(entity)
 
-  if (holes > 0) {
+  if (holes > 0 || entity.outline) {
     const body = new THREE.Mesh(
       new THREE.ExtrudeGeometry(shape, {
         depth: entity.thickness,

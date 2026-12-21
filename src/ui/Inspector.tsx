@@ -541,13 +541,13 @@ function SlabFields({ slab, update }: { slab: SlabEntity; update: Update }) {
   const [source, setSource] = useState(0)
   const index = source < panels.length ? source : 0
   const align = () => {
-    const { x, z, rot, w, d } = panels[index]
-    const aligned = { ...slab, x, z, rot, w, d }
+    const { x, z, rot, w, d, outline, voids } = panels[index]
+    const aligned = { ...slab, x, z, rot, w, d, outline, voids }
     if (Object.values(doc.entities).some(e => e.kind === 'slab' && e.levelId === slab.levelId &&
       e.id !== slab.id && panelsIntersect(e, aligned))) return toast('目标位置已有其他楼板，请选择另一块下层楼板', 'warn')
     const manual = moveSlabHoles(slab, aligned)?.filter(h => !h.stairId)
     if (checkSlabHoles({ ...aligned, holes: manual })) return toast('对齐后手动洞口会超出范围，请先调整洞口', 'warn')
-    update({ x, z, rot, w, d, holes: manual })
+    update({ x, z, rot, w, d, outline, voids, holes: manual })
     toast(`已对齐${below!.name}，保留当前板厚和材质`, 'success')
   }
   const holes = slab.holes ?? []

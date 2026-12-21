@@ -1,3 +1,4 @@
+import { footprintPolygon } from './slabOutline'
 import { dist2 } from './geom'
 import { getModel } from '../models/registry'
 import { objectScale } from './objectSize'
@@ -93,6 +94,8 @@ function alignmentPoints(entities: Entity[], levelId: string, footprints?: Reado
       const [sx,,sz]=objectScale(e)
       if (size) rect(e.x,e.z,size[0]*sx,size[1]*sz,e.rot)
       else result.push([e.x,e.z])
+    } else if (e.kind==='slab' && e.outline) {
+      result.push(...footprintPolygon(e).flat(),[e.x,e.z])
     } else if (e.kind==='slab' || e.kind==='roof' || e.kind==='building') {
       const w=e.kind==='building'?e.width:e.w, d=e.kind==='building'?e.depth:e.d
       rect(e.x,e.z,w,d,e.rot)

@@ -168,7 +168,7 @@ export function previewStairStack(doc: EditorDocument, anchorId: string): StairS
       autoOpening: true,
     }
     const collision = checkObjectPlacement(model, candidate.x, candidate.z, candidate.rot, candidate.scale,
-      level.id, Object.values(doc.entities), footprints, existing?.id, candidate)
+      level.id, Object.values(doc.entities), footprints, existing?.id, candidate, undefined, levels)
     if (!collision.valid) {
       rows.push({ levelId: level.id, levelName: level.name, upperLevelName: upper.name, action: 'skip', ready: false,
         message: collision.reason })
