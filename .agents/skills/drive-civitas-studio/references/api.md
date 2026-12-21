@@ -16,6 +16,7 @@ Every result has:
     "activeLevelId": "level-0",
     "levels": [{ "id": "level-0", "name": "一层", "elevation": 0 }],
     "selectedId": null,
+    "selectedIds": [],
     "tool": "select",
     "dirty": false,
     "settings": { "gridSnap": true, "angleSnap": true, "showGrid": true, "showRoofs": true,
@@ -37,7 +38,7 @@ Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 
 ### `get_scene`
 `{ includeEntities?: boolean, includeCirculation?: boolean, entityLimit?: 1..1000, levelId?, kind?, modelId? }`
-Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
+Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `scene.selectedId` is the primary selection and `scene.selectedIds` contains the complete desktop multi-selection. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
 Read `data.interiorViews[]` for `{id,label,modelId}` camera presets on the active level. Each id is a placed entity. This list is independent of entity filters. `data.entityTotal` counts matches before truncation.
 Entity entries include id, kind, levelId, geometry fields and model name. Slabs include `holeCount`.
 

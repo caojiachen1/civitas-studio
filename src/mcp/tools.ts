@@ -130,6 +130,7 @@ function sceneSummary() {
     activeLevelId: state.doc.activeLevelId,
     levels: state.doc.levels,
     selectedId: state.selectedId,
+    selectedIds: state.selectedIds,
     tool: state.tool,
     dirty: state.dirty,
     settings: state.settings,

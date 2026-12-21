@@ -4,7 +4,7 @@ import { stairContinuations } from './circulation'
 import { canLinkStair, openingStatus } from './stairOpenings'
 import { stairFloorReference, stairFloorSnap, type StairFloorSnap } from './stairStack'
 import { nearestRoadPoint, roadNetwork, type RoadLayout } from './roadNetwork'
-import { relationalPathPoint, relationalRectCorner, relationalWallPoint } from './relationalSnap'
+import { relationalPathPoint, relationalRectCorner, relationalWallPoint, relationalEntityPoint } from './relationalSnap'
 import { cyclesPacket, type RenderOptions } from './cycles'
 import { objectScale } from './objectSize'
 import { spatialDistance, surfaceSnap } from './measure'
@@ -16,6 +16,7 @@ import { siteEntity, siteModel } from './planSize'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { draftPoint, endPoint, formatLength, parseValue, wallAngle } from './precision'
 import { PlanDrawing } from './planDrawing'
+import { groupSelectionIds, transformEntity } from './groupTransform'
 import { CameraRig } from './cameraRig'
 import { setupEnvironment, type EnvironmentRig } from './environment'
 import { useEditor, uid, type EditorState } from './store'
@@ -27,6 +28,7 @@ import {
   WINDOW_STYLES,
   type EditorDocument,
   type BuildingSession,
+  type BuildingEntity,
   type Entity,
   type ModelDef,
   type ObjectEntity,
@@ -287,6 +289,8 @@ export class EditorScene {
   private handleGroup = new THREE.Group()
   private draftGroup = new THREE.Group()
   private selectionBox = new THREE.Box3Helper(new THREE.Box3(), '#ffffff')
+  private groupPivot = new THREE.Object3D()
+  private groupTransformStart = new THREE.Vector3()
   private hoverBox = new THREE.Box3Helper(new THREE.Box3(), '#bdbdbd')
   private snapMarker = new THREE.Group()
   private transformControls: TransformControls
@@ -415,6 +419,8 @@ export class EditorScene {
 
     this.world.name = 'world'
     this.scene.add(this.world, this.section)
+    this.groupPivot.name = 'selection-pivot'
+    this.scene.add(this.groupPivot)
     this.ghostGroup.name = 'ghost-layer'
     this.scene.add(this.ghostGroup)
     this.handleGroup.name = 'handles'
@@ -498,12 +504,25 @@ export class EditorScene {
     this.transformControls.addEventListener('mouseDown', () => {
       this.tcHistoryPushed = false
       this.tcMoved = false
+      this.groupTransformStart.copy(this.groupPivot.position)
       this.cancelTransformCommit()
     })
     this.transformControls.addEventListener('objectChange', () => {
       const entity = this.selectedEntity()
       const object = this.transformControls.object
       if (!entity || !object) return
+      if (this.hasGroupSelection()) {
+        if (!this.tcHistoryPushed) {
+          this.dragStart = this.state
+          useEditor.getState().beginHistory('整体变换构件')
+          this.tcHistoryPushed = true
+        }
+        this.tcMoved = true
+        this.scheduleTransformCommit('__group__')
+        this.updateSelectionBox()
+        this.markShadowDirty()
+        return
+      }
       if (entity.kind === 'opening') return
       if (!this.tcHistoryPushed) {
         this.dragStart = this.state
@@ -540,6 +559,43 @@ export class EditorScene {
     const object = this.transformControls.object
     const pendingId = this.tcPendingEntityId
     this.tcPendingEntityId = null
+    const groupIds = this.groupSelectionIds()
+    if (object && pendingId === '__group__' && this.hasGroupSelection() && this.dragStart) {
+      this.snapLabel = ''
+      this.hideSnapMarker()
+      if (this.transformMode === 'translate' && !this.shiftDown) {
+        const selected = new Set(groupIds)
+        const others = Object.values(this.state.doc.entities).filter(item => !selected.has(item.id))
+        const raw: Vec2 = [object.position.x, object.position.z]
+        const moving = groupIds.flatMap(id => {
+          const baseline = this.dragStart!.doc.entities[id]
+          const next = baseline && transformEntity(baseline, {dx:raw[0]-this.groupTransformStart.x,
+            dz:raw[1]-this.groupTransformStart.z,angle:0,origin:[this.groupTransformStart.x,this.groupTransformStart.z]})
+          return next ? [next] : []
+        })
+        const relational = relationalEntityPoint(raw, moving, others, this.state.doc.activeLevelId, this.snapRadius * 1.15, this.footprints)
+        if (relational) {
+          object.position.x = relational.point[0]
+          object.position.z = relational.point[1]
+          this.snapLabel = relational.label
+        }
+      }
+      const transformed = groupIds.flatMap(id => {
+        const baseline = this.dragStart!.doc.entities[id]
+        if (!baseline) return []
+        const next = transformEntity(baseline, {
+          dx: object.position.x - this.groupTransformStart.x,
+          dz: object.position.z - this.groupTransformStart.z,
+          angle: this.transformMode === 'rotate' ? object.rotation.y : 0,
+          origin: [this.groupTransformStart.x, this.groupTransformStart.z],
+        })
+        return next ? [next] : []
+      })
+      useEditor.getState().transformEntities(transformed, this.dragStart.doc.entities)
+      object.updateMatrix()
+      this.updateSelectionBox()
+      return
+    }
     if (!entity || !object || !pendingId || entity.id !== pendingId) return
     if (entity.kind === 'opening') return
     this.snapLabel = ''
@@ -566,10 +622,11 @@ export class EditorScene {
         this.showSnapMarker([object.position.x, object.position.z], true)
       }
     }
-    if (!stairSnap && !this.shiftDown && (entity.kind === 'object' || entity.kind === 'building' || entity.kind === 'slab' || entity.kind === 'roof')) {
+    if (!stairSnap && !this.shiftDown && this.transformMode === 'translate') {
       const levelId = entity.levelId
       const others = Object.values(this.state.doc.entities).filter(item => item.id !== entity.id)
-      const relational = relationalWallPoint([object.position.x, object.position.z], undefined, others, levelId, this.snapRadius * 1.15)
+      const raw: Vec2 = [object.position.x, object.position.z]
+      const relational = relationalEntityPoint(raw, [{...entity,x:raw[0],z:raw[1]}], others, levelId, this.snapRadius * 1.15, this.footprints)
       if (relational) {
         object.position.x = relational.point[0]
         object.position.z = relational.point[1]
@@ -613,6 +670,53 @@ export class EditorScene {
 
   private finishTransformDrag() {
     if (!this.tcMoved) {
+      return
+    }
+    const groupIds = this.groupSelectionIds()
+    if (this.hasGroupSelection()) {
+      let reason = ''
+      const all = this.allEntities()
+      const source = this.dragStart?.doc.entities ?? this.state.doc.entities
+      const changed = all.filter(item => source[item.id] !== item)
+      const rigidIds = new Set(groupIds)
+      for (const item of changed) if (item.kind === 'object') rigidIds.add(item.id)
+      for (const entity of changed) {
+        if (entity.kind === 'object') {
+          const model = this.modelForEntity(entity)
+          const result = model ? checkObjectPlacement(
+            model, entity.x, entity.z, entity.rot, entity.scale, entity.levelId,
+            all, this.footprints, entity.id, entity, rigidIds,
+          ) : null
+          if (result && !result.valid) { reason = result.reason; break }
+        } else if (entity.kind === 'building') {
+          const check = checkBuildingPlacement(entity, entity.levelId, all, this.footprints, entity.id, rigidIds)
+          if (!check.valid) { reason = check.reason; break }
+        } else if (entity.kind === 'wall') {
+          const check = checkWallEdit(entity, all)
+          if (!check.valid) { reason = check.reason; break }
+        } else if (entity.kind === 'path') {
+          const check = checkPathPlacement(entity, all, entity.id)
+          if (!check.valid) { reason = check.reason; break }
+        }
+      }
+      if (reason) {
+        this.restoreDrag()
+        useRuntime.getState().toast(reason || '位置无效，整组已还原', 'warn')
+      } else {
+        for (const id of groupIds) {
+          const entity = useEditor.getState().doc.entities[id]
+          if (entity?.kind === 'slab' || (entity?.kind === 'object' && canLinkStair(entity))) {
+            useEditor.getState().updateEntity(id, {}, false)
+          }
+        }
+      }
+      this.dragStart = null
+      this.tcMoved = false
+      this.markShadowDirty()
+      this.snapLabel = ''
+      this.hideSnapMarker()
+      this.publishHint()
+      window.requestAnimationFrame(() => this.refreshSelection())
       return
     }
     const entity = this.selectedEntity()
@@ -688,7 +792,9 @@ export class EditorScene {
       this.previousDetailView = undefined
       useRuntime.setState({ interiorId: undefined })
     }
-    if (prev.selectedId !== next.selectedId) useRuntime.setState({ fixedWallEnd: 'a', planDimensions: [] })
+    const selectionChanged = prev.selectedId !== next.selectedId || prev.selectedIds.length !== next.selectedIds.length ||
+      prev.selectedIds.some((id, index) => id !== next.selectedIds[index])
+    if (selectionChanged) useRuntime.setState({ fixedWallEnd: 'a', planDimensions: [] })
     if (next.doc.customAssets !== prev.doc.customAssets) this.ensureCustomAssets()
     if (this.wallDraft && prev.doc !== next.doc && [...this.wallDraft.createdIds].some((id) => !next.doc.entities[id])) this.cancelDrafts()
     if (prev.tool !== next.tool) {
@@ -722,7 +828,7 @@ export class EditorScene {
         this.rig.apply()
       }
     }
-    if (prev.selectedId !== next.selectedId && prev.doc === next.doc && prev.tool === next.tool) {
+    if (selectionChanged && prev.doc === next.doc && prev.tool === next.tool) {
       this.refreshSelection()
     }
     if (prev.settings !== next.settings) {
@@ -1109,7 +1215,7 @@ export class EditorScene {
       const [sx,,sz] = objectScale(entity)
       const extent = Math.max(worldHeight, footprint[0]*sx, footprint[1]*sz)
       const pixels = (extent / Math.max(distance, 0.1)) * scale
-      const shouldHide = pixels < 6 && id !== state.selectedId && this.isEntityVisible(entity)
+      const shouldHide = pixels < 6 && !state.selectedIds.includes(id) && this.isEntityVisible(entity)
       if (shouldHide !== this.lodHidden.has(id)) {
         if (shouldHide) this.lodHidden.add(id)
         else this.lodHidden.delete(id)
@@ -1135,9 +1241,10 @@ export class EditorScene {
       : state.settings.visualStyle === 'graphite' ? this.shadowGround : this.env.groundMaterial
     this.env.ground.position.y = this.rig.planLock || this.cutting ? this.activeElevation() - 0.015 : -0.015
     if (state.buildingSession || state.settings.planMode) this.lodHidden.clear()
+    const selectedIds = new Set(state.selectedIds)
     for (const view of this.viewMap.values()) {
       if (view.entity.kind === 'opening') continue
-      const lodHidden = !capture && this.lodHidden.has(view.entity.id) && view.entity.id !== state.selectedId
+      const lodHidden = !capture && this.lodHidden.has(view.entity.id) && !selectedIds.has(view.entity.id)
       view.group.visible = this.isEntityVisible(view.entity) && !lodHidden
       if (view.entity.kind === 'slab') {
         for (const child of view.group.children) {
@@ -1147,13 +1254,13 @@ export class EditorScene {
         }
       }
     }
-    if (updateControls && state.selectedId) {
-      const entity = state.doc.entities[state.selectedId]
-      const visible = Boolean(entity && this.isEntityVisible(entity))
+    if (updateControls && state.selectedIds.length) {
+      const visible = state.selectedIds.some(id => {
+        const entity = state.doc.entities[id]
+        return Boolean(entity && this.isEntityVisible(entity))
+      })
       this.selectionBox.visible = Boolean(
         visible &&
-          entity?.kind !== 'path' &&
-          !(this.planActive && entity && ['wall','opening','object','slab'].includes(entity.kind)) &&
           this.selectionBox.box &&
           !this.selectionBox.box.isEmpty(),
       )
@@ -1354,6 +1461,38 @@ export class EditorScene {
       this.updateSelectionBox()
       return
     }
+    const groupIds = this.groupSelectionIds()
+    if (this.hasGroupSelection() && this.state.tool === 'select') {
+      this.clearHandleGroup()
+      const bounds = new THREE.Box3()
+      for (const id of groupIds) {
+        const entity = this.state.doc.entities[id]
+        if (!entity) continue
+        const box = this.entityBox(entity)
+        if (box && !box.isEmpty()) bounds.union(box)
+      }
+      if (bounds.isEmpty()) {
+        this.selectionBox.visible = false
+        this.transformControls.detach()
+        this.transformControls.getHelper().visible = false
+        return
+      }
+      this.selectionBox.box.copy(bounds).expandByScalar(0.04)
+      this.selectionBox.updateMatrixWorld(true)
+      this.selectionBox.visible = true
+      const center = bounds.getCenter(new THREE.Vector3())
+      this.groupPivot.position.copy(center)
+      this.groupPivot.rotation.set(0, 0, 0)
+      if (this.transformControls.object !== this.groupPivot) this.transformControls.attach(this.groupPivot)
+      this.transformControls.setMode(this.transformMode)
+      this.transformControls.showX = this.transformMode === 'translate'
+      this.transformControls.showY = this.transformMode === 'rotate'
+      this.transformControls.showZ = this.transformMode === 'translate'
+      this.transformControls.getHelper().visible = true
+      this.transformControls.getHelper().updateMatrixWorld(true)
+      this.handleGroup.visible = false
+      return
+    }
     const entity = this.selectedEntity()
     this.clearHandleGroup()
     if (!entity) {
@@ -1410,6 +1549,24 @@ export class EditorScene {
   }
 
   private updateSelectionBox() {
+    const groupIds = this.groupSelectionIds()
+    if (this.hasGroupSelection()) {
+      const bounds = new THREE.Box3()
+      for (const id of groupIds) {
+        const entity = this.state.doc.entities[id]
+        if (!entity) continue
+        const box = this.entityBox(entity)
+        if (box && !box.isEmpty()) bounds.union(box)
+      }
+      if (bounds.isEmpty()) {
+        this.selectionBox.visible = false
+        return
+      }
+      this.selectionBox.box.copy(bounds).expandByScalar(0.04)
+      this.selectionBox.updateMatrixWorld(true)
+      this.selectionBox.visible = true
+      return
+    }
     const entity = this.selectedEntity()
     if (!entity || (this.planActive && (entity.kind === 'object' || entity.kind === 'slab'))) return
     const view = this.viewMap.get(entity.id)
@@ -1482,6 +1639,14 @@ export class EditorScene {
     const id = this.state.selectedId
     if (!id) return null
     return this.state.doc.entities[id] ?? null
+  }
+
+  private groupSelectionIds() {
+    return groupSelectionIds(this.state.selectedIds, this.state.doc.entities)
+  }
+
+  private hasGroupSelection() {
+    return this.state.selectedIds.length > 1 && this.groupSelectionIds().length > 0
   }
 
   private refreshDraftMarkers() {
@@ -1607,7 +1772,9 @@ export class EditorScene {
     const selected = this.selectedEntity()
     switch (s.tool) {
       case 'select':
-        this.baseHint = !selected
+        this.baseHint = s.selectedIds.length > 1
+          ? `已选中 ${s.selectedIds.length} 项 · 拖动控制器整体移动/旋转 · Ctrl+左键切换选择 · Delete 批量删除`
+          : !selected
           ? s.settings.planMode
             ? '左键选择构件 · 中键平移 · 滚轮围绕光标缩放'
             : '左键选择构件 · Alt+左键平移 · Alt+右键旋转视角 · WASD 移动 · 滚轮缩放'
@@ -1712,7 +1879,7 @@ export class EditorScene {
     this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     const scale = this.canvas.clientHeight * 0.5 / Math.tan(this.camera.fov * Math.PI / 360)
     for (const {entity,group,shell,bounds} of this.viewMap.values()) {
-      if (!shell || !group.visible || entity.kind !== 'building' || this.state.selectedId === entity.id) continue
+      if (!shell || !group.visible || entity.kind !== 'building' || this.state.selectedIds.includes(entity.id)) continue
       const distance = this.rig.parallel ? this.rig.distance : this.camera.position.distanceTo(group.position)
       const extent = Math.max(entity.width,entity.depth,entity.floors*entity.floorHeight)
       if (extent * scale > distance * 160) continue
@@ -1748,7 +1915,7 @@ export class EditorScene {
       if(!capture && !this.planActive && !this.cutting) {
         this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
         for(const {entity,group,bounds} of this.viewMap.values()) {
-          if(entity.kind!=='object' || !getModel(entity.modelId) || entity.id===this.state.selectedId || !group.visible) continue
+          if(entity.kind!=='object' || !getModel(entity.modelId) || this.state.selectedIds.includes(entity.id) || !group.visible) continue
           if(bounds && !this.frustum.intersectsBox(bounds) && !this.renderer.shadowMap.needsUpdate) continue
           this.objectInstances.collect(group)
         }
@@ -2442,7 +2609,7 @@ export class EditorScene {
 
   private updateHover(clientX: number, clientY: number, erase: boolean) {
     const picked = this.pickEntityAt(clientX, clientY)
-    if (!picked || picked.entity.id === this.state.selectedId) {
+    if (!picked || this.state.selectedIds.includes(picked.entity.id)) {
       this.setHover(null)
       return
     }
@@ -2512,7 +2679,7 @@ export class EditorScene {
       if (endpoint) return endpoint
       const segment = this.snapToWallSegments(raw, this.wallDraft?.createdIds)
       if (segment) return segment
-      const relational = relationalWallPoint(raw, last, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius)
+      const relational = relationalWallPoint(raw, last, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius, this.footprints, this.state.settings.angleSnap)
       if (relational) return { point: relational.point, label: relational.label }
     }
     return draftPoint(raw, last, this.state.settings, this.shiftDown)
@@ -2533,8 +2700,10 @@ export class EditorScene {
       }
       const snap = this.snapToWallEndpoints(raw, excluded) ?? this.snapToWallSegments(raw, excluded)
       if (snap) return snap
+      const fixed = drag?.end === 'a' ? 'b' : 'a'
       const relational = wall?.kind === 'wall'
-        ? relationalWallPoint(raw, undefined, Object.values(original.entities), wall.levelId, this.snapRadius)
+        ? relationalWallPoint(raw, drag?.end ? wall[fixed] : undefined,
+          Object.values(original.entities).filter(item=>!excluded.has(item.id)), wall.levelId, this.snapRadius, this.footprints, this.state.settings.angleSnap)
         : null
       if (relational) return { point: relational.point, label: relational.label }
     }
@@ -2597,6 +2766,9 @@ export class EditorScene {
     }
     const relational = relationalPathPoint(raw, this.pathDraft?.at(-1), others, this.state.doc.activeLevelId, radius)
     if (relational) return { point: relational.point, label: relational.label }
+    const alignment = relationalWallPoint(raw, this.pathDraft?.at(-1), this.allEntities().filter(item=>item.id!==excludeId),
+      this.state.doc.activeLevelId, this.snapRadius, this.footprints, this.state.settings.angleSnap)
+    if (alignment) return { point: alignment.point, label: alignment.label }
     return draftPoint(raw, this.pathDraft?.at(-1), this.state.settings, this.shiftDown)
   }
 
@@ -2640,7 +2812,8 @@ export class EditorScene {
       }
     }
     if (!label && !this.shiftDown) {
-      const relational = relationalWallPoint(raw, undefined, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius * 1.15)
+      const moving: ObjectEntity = {id:'preview-object',kind:'object',levelId:this.state.doc.activeLevelId,modelId:model.id,x:raw[0],z:raw[1],rot,scale:1}
+      const relational = relationalEntityPoint(raw, [moving], this.allEntities(), this.state.doc.activeLevelId, this.snapRadius * 1.15, this.footprints)
       if (relational) {
         x = relational.point[0]
         z = relational.point[1]
@@ -3068,13 +3241,15 @@ export class EditorScene {
       x = snapValue(x, this.gridStep)
       z = snapValue(z, this.gridStep)
     }
-    const relational = !this.shiftDown ? relationalWallPoint([ground.x,ground.z], undefined, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius * 1.15) : null
+    const rot = this.placementRotation
+    const moving = {kind:'building',id:'preview-building',levelId:this.state.doc.activeLevelId,x:ground.x,z:ground.z,
+      width:template.width,depth:template.depth,rot} as BuildingEntity
+    const relational = !this.shiftDown ? relationalEntityPoint([ground.x,ground.z], [moving], this.allEntities(), this.state.doc.activeLevelId, this.snapRadius * 1.15, this.footprints) : null
     if (relational) {
       x = relational.point[0]
       z = relational.point[1]
       this.snapLabel = relational.label
     }
-    const rot = this.placementRotation
     const check = checkBuildingPlacement(
       { x, z, rot, width: template.width, depth: template.depth },
       this.state.doc.activeLevelId,
@@ -3243,7 +3418,8 @@ export class EditorScene {
     const ground = this.groundPointAt(_event.clientX, _event.clientY)
     if (!ground) return
     const raw: Vec2 = [ground.x, ground.z]
-    const snapped = this.slabDrag ? relationalRectCorner(this.slabDrag.start, raw, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius) : null
+    const snapped = !this.shiftDown ? relationalRectCorner(this.slabDrag.start, raw, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius) ??
+      relationalWallPoint(raw, undefined, this.allEntities(), this.state.doc.activeLevelId, this.snapRadius, this.footprints) : null
     const [x, z] = (snapped?.point ?? draftPoint(raw, undefined, this.state.settings, this.shiftDown).point)
     this.slabDrag.current = [x, z]
     this.snapLabel = snapped?.label ?? ''
@@ -3772,7 +3948,9 @@ export class EditorScene {
   private startSlabDrag(event: PointerEvent) {
     const ground = this.groundPointAt(event.clientX, event.clientY)
     if (!ground) return
-    const [x, z] = draftPoint([ground.x, ground.z], undefined, this.state.settings, event.shiftKey).point
+    const raw: Vec2 = [ground.x,ground.z]
+    const [x, z] = (!event.shiftKey ? relationalWallPoint(raw,undefined,this.allEntities(),this.state.doc.activeLevelId,this.snapRadius,this.footprints)?.point : null) ??
+      draftPoint(raw, undefined, this.state.settings, event.shiftKey).point
     this.slabDrag = { start: [x, z], current: [x, z] }
     this.capturePointer(event)
     this.invalidReason = ''
@@ -3898,13 +4076,13 @@ export class EditorScene {
       this.clearGhost()
       this.hideSnapMarker()
       this.setHover(null)
-      const handle = this.pickHandle(event.clientX, event.clientY)
+      const handle = event.ctrlKey || event.metaKey ? null : this.pickHandle(event.clientX, event.clientY)
       if (handle) {
         this.startHandleDrag(handle, event)
         return
       }
       const picked = this.pickEntityAt(event.clientX, event.clientY)
-      useEditor.getState().select(picked?.entity.id ?? null)
+      useEditor.getState().select(picked?.entity.id ?? null, event.ctrlKey || event.metaKey)
       return
     }
     if (tool === 'erase') {
@@ -4221,7 +4399,7 @@ export class EditorScene {
       else if (this.measurement || this.spatialMeasure || this.wallDraft || this.pathDraft || this.slabDrag || this.planDrag) this.cancelDrafts()
       else if (this.state.settings.planMode) useEditor.getState().patchSettings({ planMode: false })
       else if (this.state.buildingSession) {
-        if (this.state.selectedId) useEditor.getState().select(null)
+        if (this.state.selectedIds.length) useEditor.getState().select(null)
         else if (this.state.tool !== 'select') useEditor.getState().setTool('select')
         else useEditor.getState().exitBuilding()
       } else if (this.state.tool !== 'select') useEditor.getState().setTool('select')
@@ -4268,9 +4446,9 @@ export class EditorScene {
         }
         return
       }
-      if (this.state.selectedId) {
+      if (this.state.selectedIds.length) {
         event.preventDefault()
-        useEditor.getState().removeEntity(this.state.selectedId, true)
+        useEditor.getState().removeEntities(this.state.selectedIds, true)
       }
       return
     }

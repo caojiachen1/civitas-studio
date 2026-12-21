@@ -923,6 +923,7 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
 
 export function Inspector() {
   const selectedId = useEditor((state) => state.selectedId)
+  const selectedIds = useEditor((state) => state.selectedIds)
   const entity = useEditor((state) => (state.selectedId ? state.doc.entities[state.selectedId] ?? null : null))
   const entityLevelName = useEditor((state) => {
     if (!state.selectedId) return '—'
@@ -939,6 +940,7 @@ export function Inspector() {
   })
   const updateEntity = useEditor((state) => state.updateEntity)
   const removeEntity = useEditor((state) => state.removeEntity)
+  const removeEntities = useEditor((state) => state.removeEntities)
   const duplicateSelected = useEditor((state) => state.duplicateSelected)
   const select = useEditor((state) => state.select)
   const beginHistory = useEditor((state) => state.beginHistory)
@@ -1009,6 +1011,7 @@ export function Inspector() {
           <span>{typeLine}</span>
           <span className="entity-strip-dot" />
           <span>{entityLevelName}</span>
+          {selectedIds.length > 1 && <span className="entity-multi-count">已选 {selectedIds.length} 项 · Ctrl+左键增减</span>}
         </div>
 
         <LevelSelect entity={entity} update={update} />
@@ -1031,14 +1034,17 @@ export function Inspector() {
         {entity.kind === 'building' && <BuildingFields building={entity} />}
 
         <div className="inspector-footer">
-          <button type="button" className="soft-button" onClick={() => duplicateSelected()} disabled={entity.kind === 'opening'}>
+          <button type="button" className="soft-button" onClick={() => duplicateSelected()} disabled={entity.kind === 'opening' && selectedIds.length < 2}>
             <Copy size={14} /> 复制
           </button>
-          <button type="button" className="soft-button danger" onClick={() => removeEntity(entity.id, true)}>
-            <Trash2 size={14} /> 删除
+          <button type="button" className="soft-button danger" onClick={() => selectedIds.length > 1
+            ? removeEntities(selectedIds, true) : removeEntity(entity.id, true)}>
+            <Trash2 size={14} /> {selectedIds.length > 1 ? `删除 ${selectedIds.length} 项` : '删除'}
           </button>
         </div>
-        <p className="inspector-tip">所有属性修改都会写入撤销历史；拖动滑块会合并为一次操作。</p>
+        <p className="inspector-tip">{selectedIds.length > 1
+          ? '拖动控制器整体移动，按 2 切换整体旋转。属性字段编辑当前主选构件。门窗随其宿主墙一起移动。'
+          : '所有属性修改都会写入撤销历史；拖动滑块会合并为一次操作。'}</p>
       </div>
     </aside>
   )

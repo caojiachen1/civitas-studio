@@ -1,7 +1,7 @@
 import type { Vector3 } from 'three'
 import type { EditorState } from './store'
 import type { CameraRig } from './cameraRig'
-import { windowPaneCount, type ObjectEntity, type OpeningEntity, type Vec2, type WallEntity } from './types'
+import { windowPaneCount, type Entity, type ObjectEntity, type OpeningEntity, type Vec2, type WallEntity } from './types'
 import { wallJoints, type WallEnds } from './wallJoints'
 import { planCorners } from './planSize'
 import { objectScale } from './objectSize'
@@ -9,6 +9,18 @@ import { getModel } from '../models/registry'
 import { levelRooms } from './builders/rooms'
 import { dist2, pointInPolygon, polygonCentroid } from './geom'
 import { formatLength, type DimensionField, type DimensionTarget } from './precision'
+
+/** Return the exact plan-space outline used to mark a selected entity. */
+export function planSelectionOutline(doc: EditorState['doc'], entity: Entity): Vec2[] | null {
+  if (entity.kind === 'object' || entity.kind === 'slab') return planCorners(doc, entity)
+  if (entity.kind === 'building') {
+    const c = Math.cos(entity.rot), s = Math.sin(entity.rot)
+    const w = entity.width / 2, d = entity.depth / 2
+    return [[-w,-d],[w,-d],[w,d],[-w,d]].map(([x,z]) => [entity.x + x*c + z*s, entity.z - x*s + z*c])
+  }
+  if (entity.kind === 'path') return entity.points.length > 1 ? entity.points : null
+  return null
+}
 
 interface DrawingPreview {
   clean: boolean
@@ -97,12 +109,14 @@ export class PlanDrawing {
   draw(state: EditorState, rig: CameraRig, preview: DrawingPreview) {
     const { doc, settings, tool } = state
     const selectedId = preview.clean ? null : state.selectedId
+    const selectedIds = preview.clean ? [] : state.selectedIds
+    const selectedSet = new Set(selectedIds)
     const canvas = this.canvas
     const w = rig.dom.clientWidth, h = rig.dom.clientHeight
     const ratio = Math.min(window.devicePixelRatio || 1, 3)
     const scale = 1 / rig.metresPerPixel
     const ox = w / 2 - rig.target.x * scale, oy = h / 2 - rig.target.z * scale
-    const key = JSON.stringify([w, h, ratio, scale, ox, oy, selectedId, tool, settings, preview])
+    const key = JSON.stringify([w, h, ratio, scale, ox, oy, selectedIds, tool, settings, preview])
     if (!canvas.hidden && this.previous === doc && key === this.key) return
     canvas.hidden = false
     this.key = key
@@ -199,7 +213,7 @@ export class PlanDrawing {
       const [x, y] = px(wall.a), [bx, by] = px(wall.b)
       const length = dist2(wall.a, wall.b) * scale
       const thick = Math.max(wall.thickness * scale, 2)
-      const selected = wall.id === selectedId
+      const selected = selectedSet.has(wall.id)
       const color = selected ? highlight : ink
       ctx.save()
       ctx.translate(x, y)
@@ -241,9 +255,9 @@ export class PlanDrawing {
       ctx.restore()
       for (const op of this.openings.get(wall.id) ?? []) {
         const span = op.width * scale, left = op.offset * scale - span / 2
-        ctx.fillStyle = op.id === selectedId ? '#666' : '#202020'
-        ctx.strokeStyle = op.id === selectedId ? highlight : ink
-        ctx.lineWidth = op.id === selectedId ? 2 : 1.25
+        ctx.fillStyle = selectedSet.has(op.id) ? '#666' : '#202020'
+        ctx.strokeStyle = selectedSet.has(op.id) ? highlight : ink
+        ctx.lineWidth = selectedSet.has(op.id) ? 2 : 1.25
         ctx.fillRect(left, -thick / 2 - 1, span, thick + 2)
         line(left, -thick / 2, left, thick / 2)
         line(left + span, -thick / 2, left + span, thick / 2)
@@ -274,9 +288,9 @@ export class PlanDrawing {
             const pivot = right ? left + span : left
             const side = (op.openAngle ?? 0) < 0 ? 1 : -1
             ctx.save()
-            ctx.lineWidth = op.id === selectedId ? 2.5 : 1.65
+            ctx.lineWidth = selectedSet.has(op.id) ? 2.5 : 1.65
             line(pivot, 0, pivot, side * r)
-            ctx.lineWidth = op.id === selectedId ? 1.4 : 0.8
+            ctx.lineWidth = selectedSet.has(op.id) ? 1.4 : 0.8
             ctx.beginPath()
             ctx.arc(pivot, 0, r, right ? Math.PI : 0, side * Math.PI / 2, right ? side > 0 : side < 0)
             ctx.stroke()
@@ -305,21 +319,64 @@ export class PlanDrawing {
     const selected = selectedId ? doc.entities[selectedId] : undefined
     const corners = (selected?.kind === 'object' || selected?.kind === 'slab') && selected.levelId === doc.activeLevelId
       ? planCorners(doc, selected) : null
-    if (corners) {
+    for (const id of selectedSet) {
+      const entity = doc.entities[id]
+      if (!entity || entity.kind === 'opening' || entity.levelId !== doc.activeLevelId) continue
+      if (entity.kind === 'path') {
+        const points = planSelectionOutline(doc, entity)
+        if (!points || points.length < 2) continue
+        ctx.save()
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.setLineDash([])
+        const halfWidth = Math.max(entity.width * scale / 2, 3)
+        ctx.beginPath()
+        points.forEach((point, index) => {
+          const [x, y] = px(point)
+          if (index) ctx.lineTo(x, y)
+          else ctx.moveTo(x, y)
+        })
+        if (entity.closed) ctx.closePath()
+        ctx.strokeStyle = '#161616'
+        ctx.lineWidth = halfWidth * 2 + 5
+        ctx.stroke()
+        ctx.strokeStyle = '#fff'
+        ctx.lineWidth = Math.max(2.5, halfWidth * 2)
+        ctx.stroke()
+        for (const point of points) {
+          const [x, y] = px(point)
+          ctx.fillStyle = '#202020'
+          ctx.strokeStyle = '#fff'
+          ctx.lineWidth = 1.5
+          ctx.beginPath()
+          ctx.arc(x, y, 4.5, 0, 2 * Math.PI)
+          ctx.fill()
+          ctx.stroke()
+        }
+        ctx.restore()
+        continue
+      }
+      const outline = planSelectionOutline(doc, entity)
+      if (!outline || outline.length < 3) continue
       ctx.save()
       ctx.beginPath()
-      corners.forEach((p,i) => i ? ctx.lineTo(...px(p)) : ctx.moveTo(...px(p)))
+      outline.forEach((p,i) => i ? ctx.lineTo(...px(p)) : ctx.moveTo(...px(p)))
       ctx.closePath()
-      ctx.lineWidth = 3
-      ctx.strokeStyle = '#181818'
+      ctx.lineWidth = 4
+      ctx.strokeStyle = '#161616'
       ctx.stroke()
-      ctx.lineWidth = 1.5
+      ctx.lineWidth = 2
       ctx.strokeStyle = '#fff'
       ctx.stroke()
-      for (const p of corners) {
-        const [x,y] = px(p)
-        ctx.fillStyle = '#fff'
-        ctx.fillRect(x-2.5, y-2.5, 5, 5)
+      if (selectedIds.length === 1 && id === selectedId) {
+        for (const p of outline) {
+          const [x,y] = px(p)
+          ctx.fillStyle = '#fff'
+          ctx.fillRect(x-3, y-3, 6, 6)
+          ctx.strokeStyle = '#202020'
+          ctx.lineWidth = 1
+          ctx.strokeRect(x-3, y-3, 6, 6)
+        }
       }
       ctx.restore()
     }
@@ -359,7 +416,7 @@ export class PlanDrawing {
       const from: Vec2 = [entity.x + start[0] * sx * c + start[2] * sz * s,
         entity.z - start[0] * sx * s + start[2] * sz * c]
       const to: Vec2 = [from[0] + vx / length * 0.9, from[1] + vz / length * 0.9]
-      drawStairArrow(from, to, entity.id === selectedId ? '#ffffff' : '#e4e4e4', '上行')
+      drawStairArrow(from, to, selectedSet.has(entity.id) ? '#ffffff' : '#e4e4e4', '上行')
     }
     if (!preview.clean && preview.stairReference) {
       const { entity, referenceDirection, upDirection, snapped, disabled } = preview.stairReference

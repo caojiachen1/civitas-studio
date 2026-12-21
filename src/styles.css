@@ -2035,6 +2035,15 @@ input[type="range"]::-webkit-slider-thumb {
   background: #535353;
 }
 
+.entity-multi-count {
+  margin-left: auto;
+  padding: 3px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 3px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
 .readout-row {
   display: flex;
   align-items: center;

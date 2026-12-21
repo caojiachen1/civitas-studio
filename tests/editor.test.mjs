@@ -50,6 +50,8 @@ const { roadCrossingCenters } = await load('editor/builders/roadDetails')
 const { auditStairs, stairOpening, stairPoint, stairMetrics, circulationClearances } = await load('editor/circulation')
 const { furnishInterior } = await load('editor/furnish')
 const { ObjectInstances } = await load('editor/objectInstances')
+const { transformEntity } = await load('editor/groupTransform')
+const { planSelectionOutline } = await load('editor/planDrawing')
 const { verticalRayScene } = await load('editor/verticalRay')
 const { BuildingCache, shellKey } = await load('editor/buildingCache')
 
@@ -63,6 +65,65 @@ const box = [wall('a', [0, 0], [6, 0]), wall('b', [6, 0], [6, 4]), wall('c', [6,
 const door = { id: 'door', kind: 'opening', type: 'door', wallId: 'a', width: 1, height: 2.1, offset: 2, sill: 0, style: 'single' }
 const hole = { id: 'h', x: 2, z: 1, w: 1.6, d: 0.6, rot: Math.PI / 6 }
 const slab = { id: 's', kind: 'slab', levelId, x: 0, z: 0, w: 8, d: 6, rot: 0, thickness: 0.2, style: 'tile', holes: [hole] }
+
+test('Ctrl selection adds and toggles members while ordinary and empty selection replace the set', () => {
+  get().newProject()
+  get().addEntities([wall('select-a', [0, 0], [4, 0]), wall('select-b', [0, 2], [4, 2])], false)
+  get().select('select-a')
+  get().select('select-b', true)
+  assert.equal(get().selectedId, 'select-b')
+  assert.deepEqual(get().selectedIds, ['select-a', 'select-b'])
+  get().select('select-a', true)
+  assert.equal(get().selectedId, 'select-b')
+  assert.deepEqual(get().selectedIds, ['select-b'])
+  get().select('select-a')
+  assert.deepEqual(get().selectedIds, ['select-a'])
+  get().select(null)
+  assert.equal(get().selectedId, null)
+  assert.deepEqual(get().selectedIds, [])
+})
+
+test('group transforms apply one rigid translation, preserve slab holes and undo as one edit', () => {
+  const sourceWall = wall('move-wall', [0, 0], [4, 0])
+  const sourceSlab = structuredClone(slab)
+  sourceSlab.id = 'move-slab'
+  get().newProject()
+  get().addEntities([sourceWall, sourceSlab], false)
+  get().select(sourceWall.id)
+  get().select(sourceSlab.id, true)
+  get().beginHistory('整体移动')
+  get().transformEntities([
+    transformEntity(sourceWall, { dx: 3, dz: -2, angle: 0, origin: [2, 1] }),
+    transformEntity(sourceSlab, { dx: 3, dz: -2, angle: 0, origin: [2, 1] }),
+  ])
+  assert.deepEqual(get().doc.entities[sourceWall.id].a, [3, -2])
+  assert.deepEqual(get().doc.entities[sourceWall.id].b, [7, -2])
+  assert.deepEqual(get().doc.entities[sourceSlab.id].holes, moveSlabHoles(sourceSlab, get().doc.entities[sourceSlab.id]))
+  get().undo()
+  assert.deepEqual(get().doc.entities[sourceWall.id], sourceWall)
+  assert.deepEqual(get().doc.entities[sourceSlab.id], sourceSlab)
+})
+
+test('plan selection outlines cover individually selected objects, slabs, buildings and paths', () => {
+  const document = structuredClone(get().doc)
+  const placedSlab = { ...structuredClone(slab), id: 'outline-slab', x: 4, z: -2, rot: Math.PI / 4 }
+  const placedObject = { id: 'outline-object', kind: 'object', levelId, modelId: 'monitor-27', x: -3, z: 1, rot: Math.PI / 2, scale: 1 }
+  const placedBuilding = { id: 'outline-building', kind: 'building', levelId, templateId: 'villa', name: 'A', x: 10, z: 8,
+    width: 12, depth: 7, rot: Math.PI / 4, floors: 1, floorHeight: 3.2, interior: createBuildingEntity('villa', levelId, 10, 8).interior }
+  const placedPath = { id: 'outline-path', kind: 'path', levelId, pathType: 'road', points: [[-2, -3], [0, -1], [3, -2]],
+    width: 4, style: 'asphalt', sidewalk: false, lanes: 2, bridgeHeight: 2.6, railings: true }
+  document.entities = { [placedSlab.id]: placedSlab, [placedObject.id]: placedObject, [placedBuilding.id]: placedBuilding, [placedPath.id]: placedPath }
+  const slabOutline = planSelectionOutline(document, placedSlab)
+  assert.equal(slabOutline.length, 4)
+  near(slabOutline[0][0], 4 - 7 * Math.SQRT1_2)
+  near(slabOutline[0][1], -2 + Math.SQRT1_2)
+  assert.equal(planSelectionOutline(document, placedObject).length, 4)
+  const buildingOutline = planSelectionOutline(document, placedBuilding)
+  assert.equal(buildingOutline.length, 4)
+  near(buildingOutline[0][0], 10 - 9.5 * Math.SQRT1_2)
+  near(buildingOutline[0][1], 8 + 2.5 * Math.SQRT1_2)
+  assert.deepEqual(planSelectionOutline(document, placedPath), placedPath.points)
+})
 
 test('wall cuts respect sill, head, mitres and the active storey', () => {
   const window = { ...door, type: 'window', id: 'w', offset: 4, sill: 0.9, width: 1.4, height: 1.5 }
@@ -144,7 +205,7 @@ test('relational snapping preserves equal lengths, fractions, axes and rectangle
   assert.equal(equal?.label, '相同长度并行')
   assert.deepEqual(equal?.point, [6,0])
   const axis = relationalWallPoint([0.03,2.2], undefined, entities, levelId, 0.05)
-  assert.equal(axis?.label, '同 X 轴对齐')
+  assert.equal(axis?.label, '垂直平齐')
   const rect = relationalRectCorner([0,0], [2.98,1.98], entities, levelId, 0.08)
   assert.deepEqual(rect?.point, [3,2])
 })

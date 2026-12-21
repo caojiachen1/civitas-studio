@@ -161,6 +161,7 @@ export function checkObjectPlacement(
   footprints: Map<string, [number, number]>,
   ignoreId?: string,
   shape: ObjectShape = {},
+  ignoreCollisions?: ReadonlySet<string>,
 ): CheckResult {
   if (![x, z, rot, shape.offsetY ?? 0].every(Number.isFinite) ||
       ![scale, shape.scaleX ?? 1, shape.scaleY ?? 1, shape.scaleZ ?? 1].every(v => Number.isFinite(v) && v > 0)) {
@@ -181,7 +182,7 @@ export function checkObjectPlacement(
   const bottom = shape.offsetY ?? 0
   const top = bottom + model.height * scale * (shape.scaleY ?? 1)
   for (const entity of entities) {
-    if (entity.id === ignoreId) continue
+    if (entity.id === ignoreId || ignoreCollisions?.has(entity.id)) continue
     if (entity.kind === 'object' && entity.levelId === levelId) {
       const fp = footprints.get(entity.modelId)
       if (!fp) continue
@@ -282,6 +283,7 @@ export function checkBuildingPlacement(
   entities: Entity[],
   footprints: Map<string, [number, number]>,
   ignoreId?: string,
+  ignoreCollisions?: ReadonlySet<string>,
 ): CheckResult {
   const obb = objectOBB(building.x, building.z, building.rot, building.width, building.depth)
   const c = Math.cos(building.rot)
@@ -307,7 +309,7 @@ export function checkBuildingPlacement(
     }
   }
   for (const entity of entities) {
-    if (entity.id === ignoreId) continue
+    if (entity.id === ignoreId || ignoreCollisions?.has(entity.id)) continue
     if (entity.kind === 'path') {
       const half = entity.width / 2 + (entity.pathType === 'road' || entity.pathType === 'bridge' ? 1.6 : 0.4)
       const bundle = getPathBundle(entity)

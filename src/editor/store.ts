@@ -25,6 +25,7 @@ import {
   type WallEntity,
 } from './types'
 import { checkOpeningPlacement, checkWorktopResize, moveWorktopItems, wallJointEdit } from './validation'
+import { groupSelectionIds, groupTransformChanges } from './groupTransform'
 import { dist2 } from './geom'
 import { endPoint, wallAngle, type DimensionField } from './precision'
 import { roofEdit } from './builders/roofs'
@@ -89,6 +90,7 @@ export interface EditorState {
   tool: ToolId
   activeModelId: string | null
   selectedId: string | null
+  selectedIds: string[]
   toolOptions: PlacementDefaults
   settings: EditorSettings
   past: HistoryEntry[]
@@ -101,7 +103,7 @@ export interface EditorState {
 
   setTool: (tool: ToolId, modelId?: string | null) => void
   setActiveModel: (modelId: string) => void
-  select: (id: string | null) => void
+  select: (id: string | null, additive?: boolean) => void
   setProjectName: (name: string) => void
   armBuilding: (templateId: BuildingTemplateId) => void
   setBuildingDraft: (patch: Partial<BuildingDraft>) => void
@@ -139,6 +141,7 @@ export interface EditorState {
   beginHistory: (label?: string) => void
   addEntity: (entity: Entity, history?: boolean) => void
   addEntities: (entities: Entity[], history?: boolean) => void
+  transformEntities: (entities: Entity[], source?: Record<string, Entity>) => void
   editDimension: (id: string, field: DimensionField, metres: number, fixed: 'a' | 'b') => string | null
   editWall: (wall: WallEntity, history: boolean, dragOrigin?: EditorDocument) => string | null
   updateEntity: (id: string, patch: Record<string, unknown>, history?: boolean, deferOpenings?: boolean) => void
@@ -278,7 +281,8 @@ function takeSnapshot(state: EditorState): DocSnapshot {
 }
 
 function withSnapshot(state: EditorState, snap: DocSnapshot): Partial<EditorState> {
-  const selected = state.selectedId && snap.entities[state.selectedId] ? state.selectedId : null
+  const selectedIds = state.selectedIds.filter(id => Boolean(snap.entities[id]))
+  const selected = state.selectedId && snap.entities[state.selectedId] ? state.selectedId : selectedIds.at(-1) ?? null
   const hasLevel = snap.levels.some((l) => l.id === snap.activeLevelId)
   return {
     doc: {
@@ -290,6 +294,7 @@ function withSnapshot(state: EditorState, snap: DocSnapshot): Partial<EditorStat
       entityOrder: snap.entityOrder,
     },
     selectedId: selected,
+    selectedIds: selected ? selectedIds.includes(selected) ? selectedIds : [...selectedIds, selected] : selectedIds,
     revision: state.revision + 1,
     dirty: true,
   }
@@ -315,6 +320,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   tool: 'select',
   activeModelId: null,
   selectedId: null,
+  selectedIds: [],
   toolOptions: defaultOptions,
   settings: defaultSettings,
   past: [],
@@ -331,6 +337,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       settings: settingsForTool(s, tool, modelId ?? s.activeModelId),
       activeModelId: tool === 'object' ? (modelId ?? s.activeModelId) : null,
       selectedId: tool === 'select' ? s.selectedId : null,
+      selectedIds: tool === 'select' ? s.selectedIds : [],
       buildingDraft: tool === 'building' ? s.buildingDraft : null,
     })),
 
@@ -343,6 +350,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       settings: settingsForTool(current, 'building'),
       activeModelId: null,
       selectedId: null,
+      selectedIds: [],
       buildingDraft: {
         templateId: template.id,
         floors: template.floors,
@@ -358,21 +366,30 @@ export const useEditor = create<EditorState>()((set, get) => ({
   setBuildingDraft: (patch) =>
     set((s) => (s.buildingDraft ? { buildingDraft: { ...s.buildingDraft, ...patch } } : {})),
 
-  cancelBuildingDraft: () => set({ buildingDraft: null, tool: 'select', selectedId: null }),
+  cancelBuildingDraft: () => set({ buildingDraft: null, tool: 'select', selectedId: null, selectedIds: [] }),
 
   setCityOptions: (patch) => set((s) => ({ cityOptions: { ...s.cityOptions, ...patch } })),
 
-  setActiveModel: (modelId) => set(s => ({ tool: 'object', activeModelId: modelId, selectedId: null,
+  setActiveModel: (modelId) => set(s => ({ tool: 'object', activeModelId: modelId, selectedId: null, selectedIds: [],
     settings: settingsForTool(s, 'object', modelId) })),
 
-  select: (id) =>
-    set((s) => ({
-      selectedId: id,
-      settings: s.settings.planMode && id && siteEntity(s.doc.entities[id]) && !s.settings.planSite
-        ? { ...s.settings, planSite: true } : s.settings,
-      tool: id && s.tool === 'erase' ? 'select' : s.tool,
-      activeModelId: id ? null : s.activeModelId,
-    })),
+  select: (id, additive = false) =>
+    set((s) => {
+      let selectedIds = id ? additive ? [...s.selectedIds] : [] : []
+      if (id) {
+        if (additive && selectedIds.includes(id)) selectedIds = selectedIds.filter(item => item !== id)
+        else if (!selectedIds.includes(id)) selectedIds.push(id)
+      }
+      const selectedId = id && selectedIds.includes(id) ? id : selectedIds.at(-1) ?? null
+      return {
+        selectedId,
+        selectedIds,
+        settings: s.settings.planMode && selectedId && siteEntity(s.doc.entities[selectedId]) && !s.settings.planSite
+          ? { ...s.settings, planSite: true } : s.settings,
+        tool: selectedId && s.tool === 'erase' ? 'select' : s.tool,
+        activeModelId: selectedId ? null : s.activeModelId,
+      }
+    }),
 
   setProjectName: (name) => {
     if (!name.trim() || name === get().doc.projectName) return
@@ -444,6 +461,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set((s) => ({
       cityOptions: options,
       selectedId: null,
+      selectedIds: [],
       tool: 'select',
       activeModelId: null,
       buildingDraft: null,
@@ -565,6 +583,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       doc: world,
       buildingSession: session,
       selectedId: null,
+      selectedIds: [],
       tool: 'select',
       activeModelId: null,
       buildingDraft: null,
@@ -584,6 +603,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       doc: city,
       buildingSession: null,
       selectedId: session.buildingId,
+      selectedIds: [session.buildingId],
       tool: 'select',
       activeModelId: null,
       buildingDraft: null,
@@ -608,6 +628,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       return {
         tool: 'path',
         selectedId: null,
+        selectedIds: [],
         activeModelId: null,
         settings: settingsForTool(s, 'path'),
         toolOptions: {
@@ -642,9 +663,12 @@ export const useEditor = create<EditorState>()((set, get) => ({
     }
     const hideSite = settings.planMode && patch.planSite === false
     const exitPlan = patch.planMode === false && (s.tool === 'plan' || s.tool === 'measure')
+    const selectedIds = hideSite ? s.selectedIds.filter(id => !siteEntity(s.doc.entities[id])) : s.selectedIds
+    const selectedId = s.selectedId && selectedIds.includes(s.selectedId) ? s.selectedId : selectedIds.at(-1) ?? null
     return {
       settings,
-      selectedId: hideSite && selectedSite ? null : s.selectedId,
+      selectedId: hideSite && selectedSite ? selectedId : s.selectedId,
+      selectedIds,
       activeModelId: hideSite && drawingSite ? null : s.activeModelId,
       tool: exitPlan || (hideSite && drawingSite) ? 'select' : s.tool,
     }
@@ -667,6 +691,26 @@ export const useEditor = create<EditorState>()((set, get) => ({
       return {
         settings: s.settings.planMode && !s.settings.planSite && entities.some(siteEntity) ? { ...s.settings, planSite:true } : s.settings,
         doc: syncStairOpenings({ ...s.doc, entities: map, entityOrder: [...s.doc.entityOrder, ...entities.map((e) => e.id)] }, entities),
+        revision: s.revision + 1,
+        dirty: true,
+      }
+    })
+  },
+
+  transformEntities: (entities, source) => {
+    if (entities.length === 0) return
+    set((s) => {
+      const map = { ...s.doc.entities }
+      const changed: Entity[] = []
+      for (const entity of groupTransformChanges(entities, source ?? s.doc.entities, s.settings.joinWallEnds).values()) {
+        const previous = map[entity.id]
+        if (!previous) continue
+        map[entity.id] = entity
+        changed.push(previous, entity)
+      }
+      if (changed.length === 0) return s
+      return {
+        doc: syncStairOpenings({ ...s.doc, entities: map }, changed),
         revision: s.revision + 1,
         dirty: true,
       }
@@ -779,7 +823,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
           entities,
           entityOrder: s.doc.entityOrder.filter((id) => !toRemove.has(id)),
         }, ids.map(id => s.doc.entities[id]).filter(Boolean)),
-        selectedId: s.selectedId && toRemove.has(s.selectedId) ? null : s.selectedId,
+        selectedId: s.selectedId && !toRemove.has(s.selectedId) ? s.selectedId : s.selectedIds.find(id => !toRemove.has(id)) ?? null,
+        selectedIds: s.selectedIds.filter(id => !toRemove.has(id)),
         revision: s.revision + 1,
         dirty: true,
       }
@@ -788,39 +833,50 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   duplicateSelected: () => {
     const s = get()
-    const source = s.selectedId ? s.doc.entities[s.selectedId] : null
-    if (!source || source.kind === 'opening') return
+    const sourceIds = s.selectedIds.length ? s.selectedIds : s.selectedId ? [s.selectedId] : []
+    const transformIds = sourceIds.length > 1 ? groupSelectionIds(sourceIds, s.doc.entities) : sourceIds
+    const sources = transformIds.map(id => s.doc.entities[id]).filter((entity): entity is Entity => Boolean(entity && entity.kind !== 'opening'))
+    if (!sources.length) return
     s.beginHistory('复制')
-    const clone = structuredClone(source)
-    clone.id = uid(source.kind)
-    if (clone.kind === 'object') {
-      clone.x += 0.7
-      clone.z += 0.7
-    } else if (clone.kind === 'slab' || clone.kind === 'roof') {
-      clone.x += 0.7
-      clone.z += 0.7
-      if (source.kind === 'slab' && clone.kind === 'slab') {
-        clone.holes = moveSlabHoles(source, clone)?.filter(h => !h.stairId).map((hole) => ({ ...hole, id: uid('hole') }))
-      }
-    } else if (clone.kind === 'building') {
-      clone.x += clone.width + 4
-      clone.name = `${clone.name} 副本`
-    } else if (clone.kind === 'wall') {
-      clone.a = [clone.a[0] + 0.7, clone.a[1] + 0.7]
-      clone.b = [clone.b[0] + 0.7, clone.b[1] + 0.7]
-    } else if (clone.kind === 'path') {
-      clone.points = clone.points.map((p) => [p[0] + 0.7, p[1] + 0.7] as [number, number])
-    }
-    const copies: Entity[] = [clone]
-    if (clone.kind === 'wall') {
-      for (const entity of Object.values(s.doc.entities)) {
-        if (entity.kind === 'opening' && entity.wallId === source.id) {
-          copies.push({ ...entity, id: uid('opening'), wallId: clone.id })
+    const copies: Entity[] = []
+    const wallCopies = new Map<string, string>()
+    const selectedWallIds = new Set(sources.filter((entity): entity is WallEntity => entity.kind === 'wall').map(entity => entity.id))
+    const copyIds: string[] = []
+    for (const source of sources) {
+      const clone = structuredClone(source)
+      clone.id = uid(source.kind)
+      if (clone.kind === 'object') {
+        clone.x += 0.7
+        clone.z += 0.7
+      } else if (clone.kind === 'slab' || clone.kind === 'roof') {
+        clone.x += 0.7
+        clone.z += 0.7
+        if (source.kind === 'slab' && clone.kind === 'slab') {
+          clone.holes = moveSlabHoles(source, clone)?.filter(h => !h.stairId).map((hole) => ({ ...hole, id: uid('hole') }))
         }
+      } else if (clone.kind === 'building') {
+        const offset = sources.length === 1 ? clone.width + 4 : 0.7
+        clone.x += offset
+        clone.z += sources.length === 1 ? 0 : 0.7
+        clone.name = `${clone.name} 副本`
+      } else if (clone.kind === 'wall') {
+        wallCopies.set(source.id, clone.id)
+        clone.a = [clone.a[0] + 0.7, clone.a[1] + 0.7]
+        clone.b = [clone.b[0] + 0.7, clone.b[1] + 0.7]
+      } else if (clone.kind === 'path') {
+        clone.points = clone.points.map((p) => [p[0] + 0.7, p[1] + 0.7] as [number, number])
+      }
+      copies.push(clone)
+      copyIds.push(clone.id)
+    }
+    for (const entity of Object.values(s.doc.entities)) {
+      if (entity.kind === 'opening' && selectedWallIds.has(entity.wallId)) {
+        const wallId = wallCopies.get(entity.wallId)
+        if (wallId) copies.push({ ...entity, id: uid('opening'), wallId })
       }
     }
     s.addEntities(copies, false)
-    s.select(clone.id)
+    useEditor.setState({ selectedId: copyIds.at(-1) ?? null, selectedIds: copyIds })
   },
 
   alignStairStack: (anchorId) => {
@@ -856,7 +912,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       entityOrder: [...state.doc.entityOrder, ...additions.map(entity => entity.id)],
     }, edits)
     state.beginHistory('跨楼层楼梯对齐')
-    set({ doc, selectedId: anchorId, revision: state.revision + 1, dirty: true })
+    set({ doc, selectedId: anchorId, selectedIds: [anchorId], revision: state.revision + 1, dirty: true })
     const parts = []
     if (added) parts.push(`新增 ${added} 部`)
     if (aligned) parts.push(`对齐 ${aligned} 部`)
@@ -890,7 +946,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   setActiveLevel: (id) => {
     if (!get().doc.levels.some((level) => level.id === id)) return
-    set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null }))
+    set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null, selectedIds: [] }))
   },
 
   addLevel: (history = true, inheritSlabs = true) => {
@@ -900,7 +956,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       id: uid('level'), name: `第${state.doc.levels.length + 1}层`, elevation: 0,
     }, true, inheritSlabs)
     if (history) get().beginHistory('新增楼层')
-    set({ doc, selectedId: null, revision: state.revision + 1, dirty: true })
+    set({ doc, selectedId: null, selectedIds: [], revision: state.revision + 1, dirty: true })
     return result
   },
 
@@ -948,6 +1004,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
           entityOrder: [...s.doc.entityOrder, ...copies.map((entity) => entity.id)],
         }, copies),
         selectedId: null,
+        selectedIds: [],
         revision: s.revision + 1,
         dirty: true,
       }
@@ -1015,6 +1072,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       doc: structuredClone(doc),
       buildingSession: null,
       selectedId: null,
+      selectedIds: [],
       past: [],
       future: [],
       revision: s.revision + 1,
@@ -1030,6 +1088,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       doc: structuredClone(doc),
       buildingSession: null,
       selectedId: null,
+      selectedIds: [],
       past: [],
       future: [],
       revision: s.revision + 1,
