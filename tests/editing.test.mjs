@@ -11,6 +11,7 @@ const {useEditor}=await load('editor/store')
 const {footprintPolygon,polygonArea,polygonPanels,uncoveredPanels}=await load('editor/slabOutline')
 const {containsPanel,panelsIntersect}=await load('editor/floorLayout')
 const {buildSlab,slabHoleFits}=await load('editor/builders/slabs')
+const {detectOuterBoundaries}=await load('editor/builders/rooms')
 const {isValidDocument}=await load('editor/projectValidation')
 const {planCorners}=await load('editor/planSize')
 const {transformEntity}=await load('editor/groupTransform')
@@ -157,6 +158,24 @@ test('arbitrary diagonal and concave rooms generate one exact floor and preserve
   const upper=get().addLevel()
   assert.deepEqual(upper.slabs[0].outline,floor.outline)
   near(polygonArea([footprintPolygon(upper.slabs[0])]),24.5)
+})
+
+test('auto floors cover the full irregular outer wall perimeter including areas without a room boundary',()=>{
+  const perimeter=loop([[0,0],[8,0],[8,6],[5,6],[5,3],[3,3],[3,6],[0,6]])
+  const partialPartitions=[wall('partial-a',[0,2],[2,2]),wall('partial-b',[2,2],[2,5])]
+  get().addEntities([...perimeter,...partialPartitions])
+  const boundaries=detectOuterBoundaries([...perimeter,...partialPartitions])
+  assert.equal(boundaries.length,1)
+  const boundaryArea=Math.abs(boundaries[0].reduce((sum,p,index)=>{
+    const next=boundaries[0][(index+1)%boundaries[0].length]
+    return sum+p[0]*next[1]-next[0]*p[1]
+  },0))/2
+  near(boundaryArea,42)
+  const result=get().fillRooms()
+  assert.equal(result.slabs.length,1)
+  near(polygonArea(result.slabs.map(footprintPolygon)),42)
+  assert.equal(containsPanel(result.slabs[0],{x:4,z:4,w:0,d:0,rot:0}),false)
+  assert.equal(containsPanel(result.slabs[0],{x:1,z:4,w:0,d:0,rot:0}),true)
 })
 
 test('adjacent rooms form a merged floor while disconnected rooms stay separate',()=>{

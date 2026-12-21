@@ -14,9 +14,9 @@ import {
 } from './types'
 import { checkOpeningPlacement, checkWallPlacement } from './validation'
 import { pointInPolygon, pointSegmentDistance } from './geom'
-import { levelRooms, type DetectedRoom } from './builders/rooms'
+import { detectOuterBoundaries, levelRooms, type DetectedRoom } from './builders/rooms'
 import { roomPanels } from './floorLayout'
-import { uncoveredPanels } from './slabOutline'
+import { polygonPanels, uncoveredPanels } from './slabOutline'
 import { getModel } from '../models/registry'
 
 export interface PlanRect {
@@ -241,7 +241,8 @@ export function completeLevelRooms(
     (entity): entity is WallEntity => entity.kind === 'wall' && entity.levelId === levelId,
   )
   const rooms = levelRooms(doc, levelId)
-  if (rooms.length === 0) return result
+  const outerBoundaries = detectOuterBoundaries(walls)
+  if (rooms.length === 0 && outerBoundaries.length === 0) return result
   const topLevel = isTopLevel(doc, levelId)
   const slabs = entities.filter(
     (entity): entity is SlabEntity => entity.kind === 'slab' && entity.levelId === levelId,
@@ -255,7 +256,11 @@ export function completeLevelRooms(
   const roomWallIds = new Set(walls.map((wall) => wall.id))
 
   if (options.autoSlab) {
-    for (const panel of uncoveredPanels(rooms.flatMap(roomPanels),slabs)) {
+    const floorFootprints = [
+      ...rooms.flatMap(roomPanels),
+      ...polygonPanels(outerBoundaries.map((boundary) => [boundary])),
+    ]
+    for (const panel of uncoveredPanels(floorFootprints,slabs)) {
       const slab: SlabEntity = { ...panel, ...defaults.slab, id:plannedId('plan-slab'), kind:'slab', levelId }
       result.entities.push(slab)
       result.slabs++

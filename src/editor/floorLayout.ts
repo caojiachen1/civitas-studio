@@ -1,6 +1,6 @@
-import { levelRooms, type DetectedRoom } from './builders/rooms'
+import { detectOuterBoundaries, levelRooms, type DetectedRoom } from './builders/rooms'
 import { polygonContains, polygonIntersection, polygonPanels, uncoveredPanels, type Footprint } from './slabOutline'
-import type { EditorDocument, Level, SlabDefaults } from './types'
+import type { EditorDocument, Level, SlabDefaults, WallEntity } from './types'
 
 type FloorPanel = Footprint & SlabDefaults
 
@@ -43,7 +43,11 @@ export function floorLayout(doc: EditorDocument, sourceId: string, defaults: Sla
   const wallHeight = [...heights].sort((a, b) => b[1] - a[1])[0]?.[0]
   const finish = defaults.style === 'deck' ? { ...defaults, style: 'concrete' as const } : defaults
   if (heights.size) {
-    const roomFootprints = levelRooms(doc,sourceId).flatMap(roomPanels)
+    const walls = Object.values(doc.entities).filter((e): e is WallEntity => e.kind === 'wall' && e.levelId === sourceId)
+    const roomFootprints = [
+      ...levelRooms(doc,sourceId).flatMap(roomPanels),
+      ...polygonPanels(detectOuterBoundaries(walls).map(boundary => [boundary])),
+    ]
     panels.push(...uncoveredPanels(roomFootprints,panels).map(panel=>({...panel,...finish})))
   }
 

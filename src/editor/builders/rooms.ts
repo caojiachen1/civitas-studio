@@ -21,7 +21,14 @@ export interface DetectedRoom {
   rect: { center: Vec2; width: number; depth: number; rot: number }
 }
 
-export function detectRooms(walls: WallEntity[], tolerance = 0.001): DetectedRoom[] {
+interface WallFace {
+  polygon: Vec2[]
+  wallIds: string[]
+  signedArea: number
+  maxWallHeight: number
+}
+
+function detectWallFaces(walls: WallEntity[], tolerance = 0.001): WallFace[] {
   if (walls.length < 3) return []
   const nodes: Node[] = []
   const edges: Edge[] = []
@@ -95,7 +102,7 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.001): DetectedRoo
   }
 
   const visited = new Set<number>()
-  const rooms: DetectedRoom[] = []
+  const faces: WallFace[] = []
 
   for (let startEdge = 0; startEdge < edges.length; startEdge++) {
     if (visited.has(startEdge)) continue
@@ -119,17 +126,34 @@ export function detectRooms(walls: WallEntity[], tolerance = 0.001): DetectedRoo
     const cycle = new Set(cycEdges)
     const boundary = cycEdges.filter((id) => !cycle.has(id ^ 1))
     const polygon = boundary.map((id) => nodes[edges[id].from].point)
-    const area = -polygonArea(polygon)
-    if (area < 0.6) continue
-    rooms.push({
+    const signedArea = -polygonArea(polygon)
+    if (Math.abs(signedArea) < 0.6) continue
+    faces.push({
       polygon,
       wallIds: [...new Set(boundary.map((id) => edges[id].wall.id))],
+      signedArea,
       maxWallHeight: Math.max(...boundary.map((id) => edges[id].wall.height)),
-      area,
-      rect: minAreaRect(polygon),
     })
   }
-  return rooms
+  return faces
+}
+
+export function detectRooms(walls: WallEntity[], tolerance = 0.001): DetectedRoom[] {
+  return detectWallFaces(walls, tolerance)
+    .filter((face) => face.signedArea > 0)
+    .map((face) => ({
+      polygon: face.polygon,
+      wallIds: face.wallIds,
+      maxWallHeight: face.maxWallHeight,
+      area: face.signedArea,
+      rect: minAreaRect(face.polygon),
+    }))
+}
+
+export function detectOuterBoundaries(walls: WallEntity[], tolerance = 0.001): Vec2[][] {
+  return detectWallFaces(walls, tolerance)
+    .filter((face) => face.signedArea < 0)
+    .map((face) => face.polygon)
 }
 
 // Plan, project browser and roof previews share the same immutable wall set.
