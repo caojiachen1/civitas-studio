@@ -1,7 +1,7 @@
-import type { Entity, Vec2 } from './types'
+import type { Entity, Level, ModelDef, ObjectEntity, Vec2 } from './types'
 import { moveSlabHoles } from './builders/slabs'
 import { dist2 } from './geom'
-import { moveWorktopItems } from './validation'
+import { checkBuildingPlacement, checkObjectPlacement, checkPathPlacement, checkWallEdit, moveWorktopItems } from './validation'
 
 export interface GroupTransform {
   dx: number
@@ -85,3 +85,33 @@ export function transformEntity(entity: Entity, transform: GroupTransform): Enti
   return { ...entity, x, z, rot: entity.rot + transform.angle }
 }
 
+/** Validate the final pose, including joined walls and items moved with a worktop. */
+export function groupPlacementError(
+  all: Entity[], source: Record<string, Entity>, groupIds: string[], footprints: Map<string, Vec2>,
+  levels: Level[], modelFor: (entity: ObjectEntity) => ModelDef | null,
+) {
+  let reason = ''
+  const changed = all.filter(item => source[item.id] !== item)
+  const rigidIds = new Set(groupIds)
+  for (const item of changed) if (item.kind === 'object') rigidIds.add(item.id)
+  for (const entity of changed) {
+    if (entity.kind === 'object') {
+      const model = modelFor(entity)
+      const result = model ? checkObjectPlacement(
+        model, entity.x, entity.z, entity.rot, entity.scale, entity.levelId,
+        all, footprints, entity.id, entity, rigidIds, levels,
+      ) : null
+      if (result && !result.valid) { reason = result.reason; break }
+    } else if (entity.kind === 'building') {
+      const check = checkBuildingPlacement(entity, entity.levelId, all, footprints, entity.id, rigidIds)
+      if (!check.valid) { reason = check.reason; break }
+    } else if (entity.kind === 'wall') {
+      const check = checkWallEdit(entity, all)
+      if (!check.valid) { reason = check.reason; break }
+    } else if (entity.kind === 'path') {
+      const check = checkPathPlacement(entity, all, entity.id)
+      if (!check.valid) { reason = check.reason; break }
+    }
+  }
+  return reason
+}

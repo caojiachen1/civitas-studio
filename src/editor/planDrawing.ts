@@ -439,7 +439,8 @@ export class PlanDrawing {
       if (upDirection) drawStairArrow(upDirection[0], upDirection[1], '#ffffff', '预览上行', 4)
     }
     if (!preview.clean && settings.showDimensions) {
-      for (const room of selected || preview.start || preview.rectangle ? [] : this.rooms) {
+      const visibleRooms = selected || preview.start || preview.rectangle ? [] : this.rooms
+      for (const room of visibleRooms) {
         if (Math.min(room.rect.depth, room.rect.width) * scale < 95) continue
         const center = polygonCentroid(room.polygon)
         if (!pointInPolygon(...center, room.polygon)) continue

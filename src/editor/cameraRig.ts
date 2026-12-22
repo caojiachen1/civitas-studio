@@ -59,7 +59,6 @@ export class CameraRig {
   private mode: 'orbit' | 'pan' | null = null
   private lastX = 0
   private lastY = 0
-  private moved = 0
   private keys = new Set<string>()
   private rightTap: { pointerId: number; lastX: number; lastY: number; moved: number } | null = null
 
@@ -103,7 +102,6 @@ export class CameraRig {
     this.mode = isOrbit ? 'orbit' : 'pan'
     this.lastX = event.clientX
     this.lastY = event.clientY
-    this.moved = 0
   }
 
   private onPointerMove = (event: PointerEvent) => {
@@ -119,7 +117,6 @@ export class CameraRig {
     const dy = event.clientY - this.lastY
     this.lastX = event.clientX
     this.lastY = event.clientY
-    this.moved += Math.abs(dx) + Math.abs(dy)
     if (this.mode === 'orbit') {
       if (this.planLock) return
       this.azimuth -= dx * 0.0062

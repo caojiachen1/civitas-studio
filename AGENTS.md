@@ -11,7 +11,7 @@ Civitas Studio is a Tauri 2 + React 19 + Three.js desktop city/building editor. 
 1. Install dependencies: `npm install` (Node 24+).
 2. Start the desktop app:
    - Source: `npm run tauri:dev` (requires the Rust toolchain), or
-   - Prebuilt: `release/Civitas Studio.exe`. If `tools` returns fewer than 58 tools, the prebuilt predates the latest API; rebuild with `npm run tauri:build`.
+   - Prebuilt: `release/Civitas Studio.exe`. If `tools` returns fewer than 67 tools, the prebuilt predates the latest API; rebuild with `npm run tauri:build`.
 3. Wait for the MCP service. The app auto-starts it on `127.0.0.1`, scanning ports 8971–8994:
 
 ```bash
@@ -23,10 +23,11 @@ Expected JSON contains `"name": "civitas-studio"`. If port 8971 is busy, check `
 
 ```bash
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs status
-node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools   # must print 58 tools
+node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools   # must print 67 tools
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs scene --brief
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools get_scene  # check entityOffset
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools draw_path  # check style
+node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools apply_actions  # check dryRun and ifRevision
 ```
 
 5. Register the MCP server in the client when it supports MCP config:
@@ -42,7 +43,7 @@ node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools draw_path  # 
 }
 ```
 
-REST mirror: `POST http://127.0.0.1:8971/api/tools/<tool>` with a UTF-8 JSON object body. Check `ok` even on HTTP 200. `find` is a CLI shortcut for `get_scene` with `includeEntities:true`. In Windows PowerShell 5.1, use [the stdin and REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) to preserve JSON quotes and Chinese characters. Pin `CIVITAS_URL` when multiple instances are running.
+REST mirror: `POST http://127.0.0.1:8971/api/tools/<tool>` with a UTF-8 JSON object body. Check `ok` even on HTTP 200. Use the `find` tool for plan bounds and distances. The CLI also supports plain `find` filters on older builds through `get_scene`. In Windows PowerShell 5.1, use [the stdin and REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) to preserve JSON quotes and Chinese characters. Pin `CIVITAS_URL` when multiple instances are running.
 
 ## Goal B — import the bundled skill
 
@@ -50,7 +51,7 @@ The canonical skill lives at `.agents/skills/drive-civitas-studio/` (vendor-neut
 
 ```text
 SKILL.md
-references/api.md        # all 58 tools
+references/api.md        # all 67 tools
 references/workflows.md  # recipes and troubleshooting
 scripts/civitas.mjs      # zero-dependency CLI
 ```
@@ -102,6 +103,8 @@ Do not copy or rewrite skill content into ad-hoc prompts; point the agent at `SK
 ## What the skill enables
 
 - Build/edit cities, villas, rooms, walls, doors/windows, slabs, roofs, roads, rivers, furniture and whole-building interiors.
+- Query areas with `find`, pick and measure with `measure`, and edit multiple entities via `select_entities`, `transform_selection` and `clipboard`.
+- Preview a batch with `batch plan.json --dry-run`, inspect `data.steps`, then run `batch plan.json --if-revision N` using the returned `scene.revision`. Only committed IDs persist.
 - Inspect the live scene and capture labelled screenshots from named views, orbit rings, or an explicit eye/target.
 - Close the visual loop: capture → inspect → fix → re-capture, then verify with entity counts.
 
@@ -117,7 +120,7 @@ node scripts/civitas.mjs styles --styles architectural,graphite,studio --out sho
 node scripts/civitas.mjs render --light day --max 960 --samples 16 --out shots/proof
 ```
 
-The extended `get_screenshot` supports temporary poses, viewport styles and desktop Blender Cycles rendering. Run `cameras` to verify support, since older builds also expose 58 tools. Cycles requires a local Blender installation and an uncut 3D view.
+The extended `get_screenshot` supports temporary poses, viewport styles and desktop Blender Cycles rendering. Run `cameras` to verify support, since earlier builds have different screenshot schemas. Cycles requires a local Blender installation and an uncut 3D view.
 
 ## Editing the skill
 
@@ -141,4 +144,4 @@ node .agents/skills/drive-civitas-studio/scripts/civitas.mjs help
 - Prefer `npm run build` and `npm run lint` before claiming code changes are complete.
 - `PROGRESS.md` is local-only and gitignored. Do not add report files or local paths to the public repo.
 - `release/` contains prebuilt binaries. Do not overwrite them unless the user asks to rebuild release artifacts.
-- Current API: 58 tools. See `README.md` → “External agent API (MCP / HTTP)” for the human-facing overview.
+- Current API: 67 tools. See `README.md` → “External agent API (MCP / HTTP)” for the human-facing overview.

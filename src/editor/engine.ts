@@ -17,7 +17,7 @@ import { siteEntity, siteModel } from './planSize'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { draftPoint, endPoint, formatLength, parseValue, wallAngle } from './precision'
 import { PlanDrawing } from './planDrawing'
-import { groupSelectionIds, transformEntity } from './groupTransform'
+import { groupPlacementError, groupSelectionIds, transformEntity } from './groupTransform'
 import { screenBoundsSelected, screenRectFromPoints, type ScreenRect } from './screenSelection'
 import { CameraRig } from './cameraRig'
 import { setupEnvironment, type EnvironmentRig } from './environment'
@@ -688,31 +688,8 @@ export class EditorScene {
     }
     const groupIds = this.groupSelectionIds()
     if (this.hasGroupSelection()) {
-      let reason = ''
-      const all = this.allEntities()
-      const source = this.dragStart?.doc.entities ?? this.state.doc.entities
-      const changed = all.filter(item => source[item.id] !== item)
-      const rigidIds = new Set(groupIds)
-      for (const item of changed) if (item.kind === 'object') rigidIds.add(item.id)
-      for (const entity of changed) {
-        if (entity.kind === 'object') {
-          const model = this.modelForEntity(entity)
-          const result = model ? checkObjectPlacement(
-            model, entity.x, entity.z, entity.rot, entity.scale, entity.levelId,
-            all, this.footprints, entity.id, entity, rigidIds, this.state.doc.levels,
-          ) : null
-          if (result && !result.valid) { reason = result.reason; break }
-        } else if (entity.kind === 'building') {
-          const check = checkBuildingPlacement(entity, entity.levelId, all, this.footprints, entity.id, rigidIds)
-          if (!check.valid) { reason = check.reason; break }
-        } else if (entity.kind === 'wall') {
-          const check = checkWallEdit(entity, all)
-          if (!check.valid) { reason = check.reason; break }
-        } else if (entity.kind === 'path') {
-          const check = checkPathPlacement(entity, all, entity.id)
-          if (!check.valid) { reason = check.reason; break }
-        }
-      }
+      const reason = groupPlacementError(this.allEntities(), this.dragStart?.doc.entities ?? this.state.doc.entities,
+        groupIds, this.footprints, this.state.doc.levels, entity => this.modelForEntity(entity))
       if (reason) {
         this.restoreDrag()
         useRuntime.getState().toast(reason || '位置无效，整组已还原', 'warn')
@@ -801,7 +778,7 @@ export class EditorScene {
     const prev = this.state
     this.state = next
     const levelChanged = next.doc.activeLevelId !== prev.doc.activeLevelId
-    const replaced = next.doc !== prev.doc && !next.dirty && next.revision !== prev.revision && !next.past.length
+    const replaced = next.doc.entities !== prev.doc.entities && !next.dirty && next.revision !== prev.revision && !next.past.length
     if (replaced && !next.buildingSession) this.sectionView = undefined
     if (levelChanged || replaced) {
       this.previousDetailView = undefined
@@ -2203,6 +2180,7 @@ export class EditorScene {
   }
 
   focusSelection() {
+    if (this.state.selectedIds.length > 1) return this.focusEntityIds(this.state.selectedIds)
     const entity = this.selectedEntity()
     if (!entity) return
     const box = this.entityBox(entity)
@@ -2574,6 +2552,27 @@ export class EditorScene {
     return null
   }
 
+  /** Pick against the live view without moving the user's preview cursor. */
+  viewportPoint([u, v]: Vec2) {
+    const { left, top, width, height } = this.canvas.getBoundingClientRect()
+    if (!width || !height) return null
+    const x = left + u * width, y = top + v * height
+    const pointer = this.pointer.clone(), ray = this.raycaster.ray.clone()
+    const last = { ...this.lastClient }, active = this.hasPointer
+    try {
+      this.rig.activeCamera.updateMatrixWorld()
+      const hit = this.pickEntityAt(x, y)
+      const point = this.planActive || !hit ? this.groundPointAt(x, y) : hit.point
+      if (!point) return null
+      return { id: hit?.entity.id ?? null, point: point.toArray(), surface: !this.planActive && hit ? 'mesh' : 'level' }
+    } finally {
+      this.pointer.copy(pointer)
+      this.raycaster.ray.copy(ray)
+      this.lastClient = last
+      this.hasPointer = active
+    }
+  }
+
   private screenBoundsForEntity(entity: Entity, viewport: DOMRect) {
     const box = this.entityBox(entity)
     if (!box || box.isEmpty()) return null
@@ -2603,6 +2602,18 @@ export class EditorScene {
   }
 
   private selectInScreenRect(rect: ScreenRect, crossing: boolean, additive: boolean) {
+    useEditor.getState().selectMany(this.entitiesInScreenRect(rect, crossing), additive)
+  }
+
+  viewportSelection(rect: number[], crossing: boolean) {
+    const { left, top, width, height } = this.canvas.getBoundingClientRect()
+    return this.entitiesInScreenRect(screenRectFromPoints(
+      [left + rect[0] * width, top + rect[1] * height],
+      [left + rect[2] * width, top + rect[3] * height],
+    ), crossing)
+  }
+
+  private entitiesInScreenRect(rect: ScreenRect, crossing: boolean) {
     const viewport = this.canvas.getBoundingClientRect()
     const matches: string[] = []
     for (const entity of Object.values(this.state.doc.entities)) {
@@ -2614,7 +2625,7 @@ export class EditorScene {
       const bounds = this.screenBoundsForEntity(entity, viewport)
       if (bounds && screenBoundsSelected(bounds, rect, crossing)) matches.push(entity.id)
     }
-    useEditor.getState().selectMany(matches, additive)
+    return matches
   }
 
   private updateSelectionMarquee(event: PointerEvent) {

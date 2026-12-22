@@ -1,4 +1,4 @@
-import { create } from 'zustand'
+import { create, type StateCreator } from 'zustand'
 import {
   DOOR_STYLES,
   LEVEL_HEIGHT,
@@ -318,7 +318,7 @@ function settingsForTool(s: EditorState, tool: ToolId, model = s.activeModelId, 
     ? settings : { ...settings, planSite, sectionHeight }
 }
 
-export const useEditor = create<EditorState>()((set, get) => ({
+const editorState: StateCreator<EditorState> = (set, get) => ({
   doc: createBlankDocument(),
   tool: 'select',
   activeModelId: null,
@@ -984,7 +984,10 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   setActiveLevel: (id) => {
     if (!get().doc.levels.some((level) => level.id === id)) return
-    set((s) => ({ doc: { ...s.doc, activeLevelId: id }, selectedId: null, selectedIds: [] }))
+    set((s) => ({
+      doc: { ...s.doc, activeLevelId: id }, selectedId: null, selectedIds: [],
+      revision: s.revision + Number(s.doc.activeLevelId !== id),
+    }))
   },
 
   addLevel: (history = true, inheritSlabs = true) => {
@@ -1108,6 +1111,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
   loadDocument: (doc) =>
     set((s) => ({
       doc: structuredClone(doc),
+      clipboard: null,
+      pasteCount: 0,
       buildingSession: null,
       selectedId: null,
       selectedIds: [],
@@ -1124,6 +1129,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
   newProject: (doc = createBlankDocument()) =>
     set((s) => ({
       doc: structuredClone(doc),
+      clipboard: null,
+      pasteCount: 0,
       buildingSession: null,
       selectedId: null,
       selectedIds: [],
@@ -1139,7 +1146,47 @@ export const useEditor = create<EditorState>()((set, get) => ({
     })),
 
   markClean: () => set({ dirty: false }),
-}))
+})
+
+// Keep synchronous edits private until validation finishes. Store actions and
+// imperative getState/setState callers (including the AI executor) share the
+// same draft. React, rendering and autosave see only the committed state.
+let draft: EditorState | undefined
+
+export const useEditor = create<EditorState>()((set, get, api) => {
+  api.getState = () => draft ?? get()
+  api.setState = (patch, replace?: boolean) => {
+    if (!draft) {
+      if (replace) set(patch as EditorState, true)
+      else set(patch)
+      return
+    }
+    const next = typeof patch === 'function' ? patch(draft) : patch
+    if (next !== draft) draft = replace ? next as EditorState : { ...draft, ...next }
+  }
+  return editorState(api.setState, api.getState, api)
+})
+
+export const inAtomicEdit = () => draft !== undefined
+
+export function atomicEdit(label: string, edit: () => void, commit = true) {
+  if (draft) throw new Error('不支持嵌套编辑事务。')
+  const before = useEditor.getState()
+  draft = before
+  let after: EditorState
+  try {
+    edit()
+    after = useEditor.getState()
+  } finally {
+    draft = undefined
+  }
+  if (!commit || after === before) return
+  // Selection and clipboard-only operations preserve the redo chain.
+  if (after.past !== before.past) {
+    after = { ...after, past: [...before.past.slice(-49), { label, doc: takeSnapshot(before) }], future: [] }
+  }
+  useEditor.setState(after, true)
+}
 
 export const MODEL_CATEGORY_LABELS: Record<ModelCategory, string> = {
   living: '客厅',

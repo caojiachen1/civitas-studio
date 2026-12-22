@@ -898,8 +898,185 @@ test('v1 project validation checks references, order, dimensions and optional ca
   }
 })
 
+test('MCP batches resolve IDs, commit once and roll back edits, clipboard and selection without publishing', async () => {
+  get().newProject()
+  const publications = []
+  const unsubscribe = useEditor.subscribe(s => publications.push(s))
+  const start = get()
+  try {
+    const batch = await runMcpTool('apply_actions', {actions:[
+      {type:'add_wall',a:[0,0],b:[5,0],as:'wall'},
+      {type:'add_opening',wallId:{$ref:'wall'},openingType:'door',as:'door'},
+      {type:'edit_dimension',id:{$ref:'door'},field:'width',metres:1.3},
+      {type:'select_entities',ids:[{$ref:'wall'},{$ref:'door'}]},
+      {type:'transform_selection',dx:3,dz:2,rotateByDeg:90,origin:[0,0]},
+      {type:'clipboard',operation:'copy'},
+      {type:'clipboard',operation:'paste',offset:[5,0],as:'copies'},
+      {type:'update_entity',id:{$ref:'copies',index:1},openAngle:50},
+      {type:'add_level',inheritSlabs:false,as:'upper'},
+      {type:'update_level',levelId:{$ref:'upper'},name:'二楼'},
+      {type:'set_active_level',levelId:{$ref:'upper'}},
+    ]})
+    assert.ok(batch.ok,batch.error)
+    assert.equal(publications.length,1)
+    assert.equal(get().past.length,1)
+    assert.equal(batch.created,4)
+    const [a,b,c,d]=batch.focusIds.map(id=>get().doc.entities[id])
+    assert.deepEqual(a.a,[3,2])
+    near(a.b[1],-3)
+    assert.equal(b.width,1.3)
+    assert.equal(d.wallId,c.id)
+    assert.equal(d.openAngle,50)
+    assert.equal(get().doc.levels[1].name,'二楼')
+    const committed=get()
+    get().undo()
+    assert.deepEqual(get().doc,start.doc)
+    get().redo()
+    assert.deepEqual(get().doc,committed.doc)
+    get().undo()
+    const before=get()
+    const n=publications.length
+    for (const invalid of [
+      {type:'save_project',path:'never'}, {type:'apply_actions',actions:[]}, {type:'enter_building',id:'x'},
+      {type:'undo'}, {type:'clear_level',confirm:true}, {type:'select_entities',viewport:[0,0,1,1]},
+      {type:'add_opening',openingType:'door',wallId:{$ref:'unknown'}},
+      {type:'add_wall',a:[0,2],b:[5,2],as:'wall'}, {type:'select_entities',ids:[{$ref:'wall',index:1}]},
+      {type:'delete_entities',ids:['missing']}, {type:'place_model',modelId:'missing'},
+    ]) {
+      const result=await runMcpTool('apply_actions',{actions:[
+        {type:'set_project_name',name:'cancelled'},
+        {type:'add_wall',a:[0,0],b:[5,0],as:'wall'},
+        {type:'clipboard',operation:'cut'}, invalid,
+      ]})
+      assert.equal(result.ok,false,JSON.stringify(invalid))
+      assert.equal(get(),before)
+      assert.equal(publications.length,n)
+    }
+  } finally { unsubscribe() }
+})
+
+test('MCP preview discards all changes and an obsolete revision cannot commit a plan', async () => {
+  get().newProject()
+  const start = get()
+  const actions = [{type:'add_wall',a:[0,0],b:[4,0]}, {type:'clipboard',operation:'copy'}]
+  const preview = await runMcpTool('apply_actions',{actions,dryRun:true})
+  assert.ok(preview.ok,preview.error)
+  assert.equal(preview.created,1)
+  assert.equal(get(),start)
+  const plan = {actions,ifRevision:preview.scene.revision}
+  assert.ok((await runMcpTool('apply_actions',plan)).ok)
+  const committed = get()
+  assert.match((await runMcpTool('apply_actions',plan)).error,/版本/)
+  assert.equal(get(),committed)
+  assert.equal((await runMcpTool('apply_actions',{actions:[{type:'add_level',inheritSlab:false}]})).ok,false)
+  assert.equal(get(),committed)
+  const clear = await runMcpTool('apply_actions',{actions:[{type:'clear_level'}],allowDestructive:true})
+  assert.equal(clear.data.steps[0].removed,1)
+  get().undo()
+  assert.deepEqual(get().doc,committed.doc)
+})
+
+test('MCP find uses wall thickness, opening span, rotated bounds and stable pagination', async () => {
+  get().newProject()
+  get().addEntities([...box,door,{...slab,rot:Math.PI/2}])
+  const find=async args=>(await runMcpTool('find',args)).data
+  assert.deepEqual((await find({kind:'wall',nearId:'door',radius:0})).ids,['a'])
+  assert.deepEqual((await find({kind:'opening',levelId,rect:[1.51,0,1.6,1]})).ids,['door'])
+  assert.equal((await find({kind:'opening',contained:true,rect:[1.51,0,1.6,1]})).total,0)
+  const page=await find({kind:'wall',near:[0,0],limit:1,offset:1})
+  assert.equal(page.total,4)
+  assert.deepEqual(page.ids,['d'])
+  const s=(await find({kind:'slab',near:[4,0]})).entities[0]
+  near(s.distance,1)
+  near(s.bounds[3],4)
+  for (const query of [{nearId:'missing'},{radius:1},{near:[1,2],nearId:'a'},{rect:[1,1,0,0]},{knd:'wall'}]) {
+    assert.equal((await runMcpTool('select_entities',{query})).ok,false)
+  }
+  assert.equal((await runMcpTool('measure',{from:[1.1,0]})).ok,false)
+})
+
+test('MCP group collision leaves no undo entry, clipboard manages dependencies and delete removes the group', async () => {
+  get().newProject()
+  get().addEntities([box[0],door,box[2]])
+  await runMcpTool('select_entities',{ids:['a','door']})
+  const before=get()
+  const collision=await runMcpTool('transform_selection',{dz:4})
+  assert.equal(collision.ok,false)
+  assert.equal(get(),before)
+  const toggle=await runMcpTool('select_entities',{ids:['door','c'],mode:'toggle'})
+  assert.deepEqual(toggle.data.ids,['a','c'])
+  const cut=await runMcpTool('clipboard',{operation:'cut'})
+  assert.equal(cut.data.sourceIds.length,3)
+  assert.equal(get().doc.entityOrder.length,0)
+  const pasted=await runMcpTool('clipboard',{operation:'paste',offset:[2,3]})
+  assert.equal(pasted.data.pastedIds.length,3)
+  assert.equal((await runMcpTool('duplicate_selected',{})).data.selectedIds.length,2)
+  assert.equal((await runMcpTool('delete_selected',{})).data.removed.length,3)
+  assert.equal(get().doc.entityOrder.length,3)
+  get().newProject()
+  assert.equal((await runMcpTool('clipboard',{operation:'paste'})).ok,false)
+})
+
+test('MCP plans share walls, fill slabs, align stairs, batch imported models and preserve project geometry', async () => {
+  get().newProject()
+  get().registerCustomAsset({id:'custom-test',name:'模型',footprint:[2,1],height:2})
+  const result=await runMcpTool('apply_actions',{actions:[
+    {type:'set_plan_options',autoDoor:false,autoWindow:false,autoSlab:false,autoRoof:false},
+    {type:'plan_room',x:0,z:0,width:8,depth:8},
+    {type:'plan_room',x:8,z:0,width:8,depth:8},
+    {type:'fill_floor',source:'rooms'},
+    {type:'place_model',modelId:'custom-test',x:24,z:0,offsetY:1.5},
+    {type:'place_model',modelId:'stair-u-storey',x:0,z:0},
+    {type:'add_level',inheritSlabs:false},
+    {type:'fill_floor',source:'below'},
+    {type:'add_level'},
+  ]})
+  assert.ok(result.ok,result.error)
+  assert.equal(result.scene.counts.wall,7)
+  assert.equal(get().doc.entities[result.data.steps[4].ids[0]].offsetY,1.5)
+  const anchorId=result.data.steps[5].ids[0]
+  const before=get()
+  const preview=await runMcpTool('align_stair_stack',{anchorId})
+  assert.equal(preview.data.plan.rows.length,2)
+  assert.equal(get(),before)
+  const applied=await runMcpTool('align_stair_stack',{anchorId,apply:true})
+  assert.equal(applied.data.result.added,1)
+  get().undo()
+  assert.deepEqual(get().doc,before.doc)
+})
+
+test('MCP enforces batch creation budget even when the creations are later removed', async () => {
+  get().newProject()
+  get().addEntities(Array.from({length:301},(_,i)=>({...slab,id:'panel-'+i,x:i})))
+  const before=get()
+  const result=await runMcpTool('apply_actions',{actions:[
+    {type:'select_entities',all:true},{type:'duplicate_selected'},{type:'delete_selected'},
+    {type:'select_entities',all:true},{type:'duplicate_selected'},
+  ]})
+  assert.match(result.error,/600/)
+  assert.equal(get(),before)
+})
+
+test('MCP validates whole-building placements and edits against surrounding buildings', async () => {
+  get().newProject()
+  const place=(x)=>runMcpTool('place_building',{templateId:'villa',x,z:0})
+  const first=await place(0)
+  assert.ok(first.ok,first.error)
+  assert.equal((await place(0)).ok,false)
+  const second=await place(50)
+  assert.equal((await runMcpTool('update_entity',{id:second.data.id,x:0})).ok,false)
+  assert.equal(get().doc.entities[second.data.id].x,50)
+  get().selectMany([first.data.id,second.data.id])
+  const state = get()
+  assert.equal((await runMcpTool('modify_selected',{x:0})).ok,false)
+  assert.equal(get(),state)
+  assert.ok((await runMcpTool('modify_selected',{x:60,rotateByDeg:90})).ok)
+  assert.deepEqual(get().selectedIds,state.selectedIds)
+  near(get().doc.entities[second.data.id].rot,Math.PI/2)
+})
+
 test('desktop tool settings retain the existing catalog and reject invalid grid steps', async () => {
-  assert.equal(new Set(MCP_TOOLS.map((t) => t.name)).size, 58)
+  assert.equal(new Set(MCP_TOOLS.map((t) => t.name)).size, 67)
   assert.ok((await runMcpTool('set_settings', {lengthUnit: 'mm', gridStepMm: 1})).ok)
   assert.ok(!(await runMcpTool('set_settings', {gridStepMm: 3})).ok)
   assert.equal(get().settings.gridStepMm, 1)

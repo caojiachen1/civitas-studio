@@ -49,6 +49,53 @@ Get-Item -LiteralPath $file | Select-Object FullName, Length
 
 For a user-requested save, choose a new absolute filename. For example, after inspecting the live scene, run `$path = Join-Path $env:TEMP ("一楼别墅-" + [guid]::NewGuid() + ".civitas")` and then `Invoke-CivitasTool 'save_project' @{path=$path}`. Saving changes the editor's current file path.
 
+## Preview and commit a plan
+
+Use the intended desktop instance and inspect the active floor first. This example assumes a free 16 × 8 m area, with the first room centred on the origin. It draws two adjacent rooms, reuses the shared wall, adds a connecting door and lays the floor. The plan changes the editor's automatic room options. Save the following as `rooms.json`.
+
+```json
+{
+  "actions": [
+    {"type":"set_plan_options","autoSlab":false,"autoWindow":false,"autoDoor":false,"autoRoof":false},
+    {"type":"plan_room","x":0,"z":0,"width":8,"depth":8,"as":"left"},
+    {"type":"plan_room","x":8,"z":0,"width":8,"depth":8},
+    {"type":"add_opening","wallId":{"$ref":"left","index":1},"openingType":"door","as":"passage"},
+    {"type":"edit_dimension","id":{"$ref":"passage"},"field":"width","metres":1.25},
+    {"type":"fill_floor","source":"rooms"}
+  ]
+}
+```
+
+On the empty site the first room creates four walls in order, starting on the minimum-Z side and proceeding to the maximum-X side. If walls already exist, inspect the IDs with `find` and reference the intended wall explicitly. Use PowerShell to inspect the preview.
+
+```powershell
+$cli = 'scripts/civitas.mjs'
+$preview = node $cli batch rooms.json --dry-run | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$preview.data.dryRun) { throw 'Preview failed' }
+$preview.data.steps | Format-Table type, ids, changed, removed
+```
+
+After checking the steps, commit against that document revision. If it changed, re-read the project before retrying. Verify seven walls, one opening, slab coverage and the camera view. Use `undo` once to reverse the document edits.
+
+```powershell
+node $cli batch rooms.json --if-revision $preview.scene.revision
+node $cli find --kind wall --rect "-5,-5,13,5" --contained
+node $cli find --kind opening --near "4,0" --radius 1
+node $cli shot --clean --png --out shots/rooms
+```
+
+To repeat a group, inspect `find` first. Select explicit IDs or use a bounded query with an explicit level. Check all returned IDs before moving or cutting. In a batch the following three actions duplicate nearby objects 10 m along X on the active level.
+
+```json
+[
+  {"type":"select_entities","query":{"kind":"object","levelId":"level-0","near":[0,0],"radius":3}},
+  {"type":"clipboard","operation":"copy"},
+  {"type":"clipboard","operation":"paste","offset":[10,0]}
+]
+```
+
+Use `measure` with `{"from":[0.5,0.5],"to":[0.6,0.5]}` to pick and measure against the current view. For a visual selection use `select_entities` with `{"viewport":[0.2,0.2,0.8,0.8],"crossing":true}`. Run these outside a batch. Temporary screenshot poses do not change the live view.
+
 ## 1. Build a custom two-room house atomically
 
 Use `apply_actions` so the entire shell is one undo step. Give walls stable ids so doors/windows in the same plan can reference them.
@@ -303,12 +350,12 @@ Check actual PNG dimensions and edges, especially glass and plants. Compare `dat
 | Symptom | Cause / fix |
 | --- | --- |
 | JSON parse error, HTTP 400, or garbled Chinese | Use the [PowerShell examples](#windows-powershell-51). Check the active desktop build and JSON charset. |
-| Unknown tool `find` | Use CLI `find --kind wall` or call `get_scene` with `{"includeEntities":true,"kind":"wall"}`. |
+| Unknown tool `find` | Older desktop build. Use CLI `find --kind wall` or call `get_scene` with `{"includeEntities":true,"kind":"wall"}`. |
 | Hedge looks like wood | Check `tools draw_path` for `style`. Use an updated build and verify with `get_entity`. |
 | `Cannot reach ... 127.0.0.1:8971-8994` | App not running, or MCP service stopped. Start the desktop app, open the plug panel, start MCP. |
 | `Unauthorized` / 401 | Set `CIVITAS_TOKEN` to the token from the MCP panel. |
 | Request times out | Allow up to 1800 s for Cycles or 120 s for ordinary calls. Try a lower sample count or smaller batch. |
-| `未找到 wallId 对应的墙体` in `apply_actions` | The wall is not in the same plan or lacks an explicit `id`. Add `"id"` to the `add_wall` action and reference it. |
+| `未找到 wallId 对应的墙体` in `apply_actions` | Verify the wall ID, or give an earlier `add_wall` step `"as":"front"` and use `"wallId":{"$ref":"front"}`. |
 | `请先退出建筑内部编辑` | Call `exit_building` before city/building operations. |
 | `附近没有足够的空地` | Move the camera or pass `centerX/centerZ`; clear space with `delete_entities`/`clear_level`. |
 | `与已有墙体重叠` | Adjust `a/b`, thickness, or delete the old wall; `update_entity` validates too. |

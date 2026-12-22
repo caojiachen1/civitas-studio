@@ -16,10 +16,11 @@ function usage() {
 Usage:
   node civitas.mjs status
   node civitas.mjs scene [--entities] [--circulation] [--limit 200] [--brief]
-  node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--level ID] [--query TEXT]
+  node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--level ID] [--query TEXT] [--limit 200]
+                        [--near x,z | --near-id ID] [--radius metres] [--rect minX,minZ,maxX,maxZ] [--contained]
   node civitas.mjs tools [tool]
   node civitas.mjs call <tool> [json|@file|-] [--brief]
-  node civitas.mjs batch <file.json|->
+  node civitas.mjs batch <file.json|-> [--dry-run] [--if-revision N]
   node civitas.mjs views [--id ID] [--x 0 --z 0] [--ring 8] [--views overview,top,north]
                          [--elevation 30] [--distance 30] [--max 900] [--current]
                          [--out shots]
@@ -39,7 +40,7 @@ Notes:
   - Uses local HTTP for tools and schema discovery. Desktop app must be running.
   - Use - for UTF-8 JSON on stdin. Windows PowerShell 5.1 can strip inline quotes.
     Example: '{"includeEntities":true,"kind":"wall"}' | node civitas.mjs call get_scene -
-  - find is a CLI shortcut for get_scene with includeEntities:true. Use tools <tool> for its schema.
+  - Spatial find uses the desktop find tool. Plain filters also work on older builds via get_scene.
   - shot and styles use the viewport. styles saves clean PNGs of all nine styles by default.
   - render requires the desktop Cycles integration and a local Blender installation.
   - Use cameras to look up an active-level entity ID, or pass {"eye":[2,2,3],"target":[0,1,0]}.
@@ -49,7 +50,7 @@ Notes:
 
 function parseFlags(argv) {
   const flags = Object.create(null)
-  const switches = new Set(['brief','entities','circulation','current','noClean','png','cpu','transparent'])
+  const switches = new Set(['contained','dry-run','brief','entities','circulation','current','noClean','png','cpu','transparent'])
   const positional = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -140,6 +141,12 @@ async function send(path, payload, timeout = 130000) {
 async function callTool(name, payload = {}) {
   if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Invalid tool name: ${name}`)
   if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new Error('Expected a JSON object')
+  if (name === 'apply_actions' && (payload.dryRun || payload.ifRevision !== undefined || payload.focus === false)) {
+    const props = (await listTools()).find(tool => tool.name === name)?.inputSchema?.properties
+    for (const key of ['dryRun','ifRevision','focus']) {
+      if (payload[key] !== undefined && !props?.[key]) throw new Error('Desktop build lacks ' + key + '. No actions sent.')
+    }
+  }
   const cycles = name === 'get_screenshot' && payload.renderer === 'cycles'
   const json = await send('/api/tools/' + name, payload, cycles ? 1810000 : 130000)
   if (json.ok === false) {
@@ -280,6 +287,10 @@ async function main() {
   }
   const { flags, positional } = parseFlags(rawArgs.slice(1))
 
+  if (command !== 'batch' && (flags['dry-run'] || flags['if-revision'] !== undefined)) {
+    throw new Error('Use batch with --dry-run or --if-revision. No actions sent.')
+  }
+
   if (command === 'status') {
     const base = await apiBase()
     const json = await send('/api')
@@ -315,22 +326,39 @@ async function main() {
   if (command === 'find') {
     const query = flags.query?.toLowerCase()
     const limit = Math.max(1, Math.trunc(numberFlag(flags, 'limit') ?? 200))
+    const coordinates = (key, size) => {
+      if (flags[key] === undefined) return undefined
+      const parts = flags[key].split(',')
+      if (parts.length !== size || parts.some(p => !p.trim() || !Number.isFinite(Number(p)))) {
+        throw new Error('--' + key + ' needs ' + size + ' comma-separated numbers')
+      }
+      return parts.map(Number)
+    }
+    const spatial = {
+      near: coordinates('near', 2), nearId: flags['near-id'], radius: numberFlag(flags, 'radius'),
+      rect: coordinates('rect', 4), contained: flags.contained,
+    }
+    const useFind = Object.values(spatial).some(value => value !== undefined)
+    const filters = { kind: flags.kind, modelId: flags.model, levelId: flags.level }
     const matches = []
+    let revision
     let offset = 0
     while (matches.length <= limit) {
-      const { data } = await callTool('get_scene', {
-        includeEntities: true, entityLimit: 1000, entityOffset: offset,
-        kind: flags.kind, modelId: flags.model, levelId: flags.level,
-      })
+      const { data, scene } = useFind
+        ? await callTool('find', { ...filters, ...spatial, limit: 1000, offset })
+        : await callTool('get_scene', { ...filters, includeEntities: true, entityLimit: 1000, entityOffset: offset })
       const entities = data.entities ?? []
-      if (offset && data.entityOffset !== offset) throw new Error('Scene changed during pagination. Retry find.')
+      const pageOffset = useFind ? data.offset : data.entityOffset
+      const total = useFind ? data.total : data.entityTotal
+      if (offset && (pageOffset !== offset || revision !== scene?.revision)) throw new Error('Scene changed during pagination. Retry find.')
+      revision = scene?.revision
       for (const entity of entities) {
         if (!query || JSON.stringify(entity).toLowerCase().includes(query)) matches.push(entity)
       }
       offset += entities.length
-      if (!entities.length || offset >= data.entityTotal) break
-      if (data.entityOffset === undefined) {
-        console.error(`Older desktop build: searched only ${offset} of ${data.entityTotal} entities. Narrow filters or update.`)
+      if (!entities.length || offset >= total) break
+      if (pageOffset === undefined) {
+        console.error(`Older desktop build: searched only ${offset} of ${total} entities. Narrow filters or update.`)
         break
       }
     }
@@ -350,10 +378,14 @@ async function main() {
 
   if (command === 'batch') {
     const file = positional[0]
-    if (!file || positional.length !== 1) throw new Error('Usage: batch <file.json|->')
+    if (!file || positional.length !== 1 || Object.keys(flags).some(key => !['dry-run','if-revision'].includes(key))) {
+      throw new Error('Usage: batch <file.json|-> [--dry-run] [--if-revision N]')
+    }
     const parsed = parseJsonArgument(file === '-' ? '-' : '@' + file)
     const payload = Array.isArray(parsed) ? { actions: parsed } : parsed
     if (!Array.isArray(payload?.actions)) throw new Error('Batch file must be an array or {actions:[...],allowDestructive?}')
+    if (flags['dry-run']) payload.dryRun = true
+    if (flags['if-revision'] !== undefined) payload.ifRevision = numberFlag(flags, 'if-revision')
     const json = await callTool('apply_actions', payload)
     printResult(json, false)
     return

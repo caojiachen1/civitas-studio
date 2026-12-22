@@ -3,6 +3,7 @@
 export interface ArgumentSchema {
   type: string | string[]
   description?: string
+  additionalProperties?: boolean
   required?: string[]
   properties?: Record<string, ArgumentSchema>
   enum?: readonly unknown[]
@@ -37,6 +38,11 @@ export function validateArgument(schema: ArgumentSchema, value: unknown, path: s
       for (const [i, item] of value.entries()) validateArgument(schema.items, item, `${path}[${i}]`)
     }
   } else if (value && typeof value === 'object') {
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) {
+        if (!Object.hasOwn(schema.properties ?? {}, key)) throw new Error(`${path} 未知字段 ${key}。`)
+      }
+    }
     for (const key of schema.required ?? []) {
       if (!Object.hasOwn(value, key)) throw new Error(`缺少必填参数 ${path}.${key}。`)
     }

@@ -1,4 +1,4 @@
-# Civitas Studio API reference (58 tools)
+# Civitas Studio API reference (67 tools)
 
 All calls are REST: `POST http://127.0.0.1:8971/api/tools/<name>` with a JSON object body.
 MCP clients use `POST /mcp` JSON-RPC (`tools/list`, `tools/call`).
@@ -42,11 +42,27 @@ Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 `{ includeEntities?: boolean, includeCirculation?: boolean, entityLimit?: 1..1000, entityOffset?: integer >= 0, levelId?, kind?, modelId? }`
 Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `scene.selectedId` is the primary selection and `scene.selectedIds` contains the complete desktop multi-selection. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
 Read `data.interiorViews[]` for `{id,label,modelId}` camera presets on the active level. Each id is a placed entity. This list is independent of entity filters. `data.entityTotal` counts matches before truncation.
-Use `includeEntities:true` and start with `entityOffset:0`. Add the length of `data.entities` to `data.entityOffset` for the next page until you reach `data.entityTotal`. Filters apply before pagination. Keep the document unchanged between requests. The CLI shortcut `find` scans these pages and displays up to `--limit` matches (default 200). There is no REST or MCP tool named `find`.
+Use `includeEntities:true` and start with `entityOffset:0`. Add the length of `data.entities` to `data.entityOffset` for the next page until you reach `data.entityTotal`. Filters apply before pagination. Keep the document unchanged between requests. The CLI shortcut `find` scans these pages and displays up to `--limit` matches (default 200). For spatial arguments the CLI uses the dedicated `find` endpoint below.
 
 Wall summaries include `a` and `b`. Openings include `type`, `wallId`, the host's `levelId`, `offset` from wall point A and `sill`. Query `get_entity` on the wall for all its openings. Paths include `style` and `points`. Slabs include `holeCount`.
 
 `includeCirculation:true` adds an opt-in `data.circulation` geometry audit for catalog stairs and building interiors. Reports include actual rise and target rise, riser, going, clear width, sampled support, wall and model collision, overhead clearance, issues, warnings and failure positions. A null `minimumHeadroom` means the upward probe found no nearby obstruction. This is sampled geometric QA with a 2 m target, without building-code certification. `render.instancedObjects` and `objectBatches` report complete-geometry catalog batches in the last viewport frame.
+
+### `find`
+
+`{ kind?, modelId?, levelId?, rect?, contained?, near?, nearId?, radius?, limit?, offset? }`
+
+Returns `data.ids`, `entities`, `total`, `offset` and `limit`. Each summary includes plan `bounds:[minX,minZ,maxX,maxZ]` in metres. The default page size is 300, maximum 1000. By default the query spans all levels. Openings inherit the wall's level.
+
+- `rect` uses the same coordinate order as bounds. Touching counts as intersection. Use `contained:true` to require full containment.
+- Choose either `near:[x,z]` or `nearId` to sort by increasing minimum gap between bounds, breaking ties in document order. A reference entity excludes itself. Optional `radius` is inclusive, with zero matching touching or overlapping bounds.
+- These axis-aligned bounds estimate plan proximity. Paths use control points padded by half the width. Slab voids, height, occlusion and exact mesh contours are ignored. Check placement with an edit preview.
+
+### `measure`
+
+`{ from:[u,v], to?:[u,v] }`
+
+Use live viewport coordinates from 0 to 1, with the origin at top left. Returns `from` and optionally `to`, each with `id` (nullable), world `point:[x,y,z]` and `surface` (`mesh` or `level`). Two picks include signed `delta` and Euclidean `distance` in metres. Plan mode measures on the active floor. In 3D a miss falls back to the floor. Use the current camera and viewport aspect ratio, without a temporary screenshot pose.
 
 ### `get_entity`
 `{ id }`
@@ -62,7 +78,7 @@ Returns built-in catalog models (id, Chinese name, footprint, height, placement,
 
 ### `get_selection`
 `{}`
-Returns the currently selected entity and its editable fields.
+Returns the primary entity in `data.selection`, all `data.ids` and the editor `clipboardCount`.
 
 ---
 
@@ -72,12 +88,18 @@ Returns the currently selected entity and its editable fields.
 `{ id?, modelId?, x?, z?, clear? }`
 Select by id, by nearest model id around `x/z`, or clear with `clear:true`. Returns `data.selection`.
 
+### `select_entities`
+
+Supply exactly one selector. Use `ids:[...]` (up to 1000, empty clears), `all:true` (active level excluding hosted openings), `query:{...}` (one page of `find`), or `viewport:[left,top,right,bottom]` (normalized as for `measure`). Viewport selection tests projected bounds of visible entities. Set `crossing:true` to include partial intersections. Viewport selection requires a standalone call.
+
+Optional `mode` is `replace` (default), `add`, `remove` or `toggle`. Check `data.ids` and `scene.selectedId` after each operation. Property edits use the primary selection.
+
 ### `set_camera`
 `{ target?:[x,y,z], distance?, azimuth?, polar?, parallel?:boolean, eye?:[x,y,z], top?:boolean, focusId?:string }`
-Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true` uses an orthographic top view. Use `parallel:true` for orthographic or `false` for perspective. Orbit azimuth and polar are radians. `focusId` frames one entity.
+Alternatively pass `preset:"isometric"`, `preset:"interior"` with `interiorId` from `get_scene.data.interiorViews`, or `preset:"restore"` to return from an interior view. Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true` uses an orthographic top view. Use `parallel:true` for orthographic or `false` for perspective. Orbit azimuth and polar are radians. `focusId` frames one entity.
 
 ### `focus_selection`
-`{}` — frame the selected entity.
+`{}` — frame the visible selection.
 
 ### `set_transform_mode`
 `{ mode: "translate"|"rotate" }` — gizmo mode for the selected object.
@@ -185,6 +207,18 @@ Trees/bushes/flower beds, avoiding buildings and roads.
 
 ## Edit
 
+### `transform_selection`
+
+`{ dx?, dz?, rotateByDeg?, origin?:[x,z] }`. Rotates around the plan bounds centre or supplied origin, then translates in metres. Positive Y rotation moves +X toward −Z. Openings follow their wall, countertop objects move with the counter, and joined walls follow the editor setting. Geometry rejection restores the entire group. The result lists affected `changed` IDs.
+
+### `clipboard`
+
+`{ operation:"copy"|"cut"|"paste", offset?:[dx,dz] }`. Uses the editor's internal clipboard. Copy and cut include each selected opening's wall and all its openings. Paste regenerates IDs and host references on the active level. Omit the offset to use the editor's incremental diagonal shift. Returns `sourceIds`, `selectedIds` and `pastedIds`. New and opened projects reset this clipboard.
+
+### `edit_dimension`
+
+`{ id, field, metres, fixed? }`. A positive length edits wall `length` (keep endpoint `a` by default or specify `b`), opening `startGap`, `width` or `endGap`, or slab/object `sizeX` or `sizeZ`.
+
 ### `modify_selected`
 `{ rotateByDeg?, color?, x?, z?, scale?, height?, width?, depth?, pitch?, finish?, openAngle?, hinge? }`
 Convenience edits for the selection. For full Inspector-level control use `update_entity`.
@@ -211,19 +245,34 @@ Convenience edits for the selection. For full Inspector-level control use `updat
 ### `clear_level`
 `{ confirm: true }` — delete every entity on the active level. Destructive.
 
-### `undo` / `redo`
-`{}` — one history step.
+### `undo`
+`{}` reverts the last document edit. Check `scene.history.canUndo` first.
+
+### `redo`
+`{}` reapplies a reverted document edit. Check `scene.history.canRedo` first. Either tool returns an error when the corresponding history is empty.
 
 ---
 
 ## Levels and plan
+
+### `plan_room`
+
+`{ x, z, width, depth }` draws at the specified centre on the active level. Width and depth are 2–200 m. Uses current plan options and reuses existing walls covering full sides. Returns new IDs and `sharedWalls`.
+
+### `fill_floor`
+
+`{ source:"rooms"|"below" }` fills uncovered floor areas from enclosed rooms or the floor below. Check `data.ids` and `data.warning`.
+
+### `align_stair_stack`
+
+`{ anchorId, apply?:boolean }` previews adjacent storey pairs in `data.plan.rows`. Review candidates, actions and skip reasons. With `apply:true` the editor adds or aligns safe flights, synchronizes openings, and returns `data.result` with added/aligned counts and skipped floors.
 
 ### `add_level`
 `{}` — new storey above the top level, made active.
 `{ inheritSlabs?: boolean }` — inherits non-deck slab footprints by default. Set `false` for a blank floor. Compatible stairs link a fitted opening on the first upper slab when the rise matches the floor.
 
 ### `set_active_level`
-`{ index }` — zero-based level index.
+Use `{ index }` with a zero-based level index or `{ levelId }`.
 
 ### `update_level`
 `{ levelId?|index?, name?, elevation? }` — rename/re-elevate a level.
@@ -280,23 +329,22 @@ Whole district in one undo step: road grid, buildings, park/pond/plaza, trees, l
 ## Batch
 
 ### `apply_actions`
-`{ actions: [...], allowDestructive?: boolean }`
-Atomic plan, one history step, max 24 actions, max ~600 created entities. Action types:
-`build_villa`, `build_room`, `furnish_room`, `place_model`, `add_wall`, `add_opening`, `add_slab`, `draw_path`, `add_pond`, `add_roof`, `add_vegetation`, `add_level`, `set_active_level`, `modify_selected`, `delete_selected`, `clear_level`, `undo`, `redo`, `focus_all`.
+`{ actions:[...], dryRun?, ifRevision?, focus?, allowDestructive? }`
 
-Rules:
-- `undo`/`redo` must be alone.
-- `clear_level` requires `allowDestructive:true`.
-- Submit 1–24 supported actions. An invalid or unknown action rejects the entire batch with `ok:false`. A geometry failure rolls back the edits. The batch `place_model` action accepts built-in models. Use the standalone tool for imported models.
-- `add_wall` accepts stable `id`; later `add_opening` actions can reference it in the same plan.
-- Result includes `created` and `focusIds`.
+Use the fields of the corresponding standalone tool plus `type` and an optional unique `as`. The current allowlist is published in `tools apply_actions` under `actions.items.properties.type.enum`.
+
+- Give a creation step an alias, for example `{"type":"add_wall","a":[0,0],"b":[5,0],"as":"front"}`. A later step can use `"wallId":{"$ref":"front"}`. References default to a newly created level ID if present, otherwise the first new entity. Add zero-based `index` to select a specific new entity. Explicit wall IDs still work.
+- Use 1–24 actions and at most 600 new entities in the current document, including later removals. A whole building counts as one entity plus any separate landscaping. Building interiors have their own document. Import assets separately, then use their model IDs with `place_model`. File I/O, entering/exiting buildings, renders, viewport picking and nested batches are excluded.
+- `dryRun:true` validates in a private draft and discards it. Preview IDs are provisional. Always check support on older apps before submitting. Use `ifRevision` from `scene.revision` to reject intervening document edits in the same running instance. Selection, clipboard, settings, camera and random choices can change independently. Supply explicit IDs and positions where that matters.
+- Document edits commit in one undo step. Selection, clipboard and plan preferences follow the desktop's normal undo semantics. Any rejected step discards the entire draft including selection, clipboard, preferences and history. Inspect `error` for the failing field or step. `undo` and `redo` must stand alone and do not support preview. `clear_level` needs user confirmation and `allowDestructive:true` even in a preview.
+- Success includes `created`, surviving `focusIds`, `warnings` and `data.steps` with new `ids`, optional `levelId`, and changed/removed counts. The preview's `created` is a prediction. Set `focus:false` to preserve framing. An explicit `focus_all` runs after commit.
 
 ---
 
 ## Files and project
 
 ### `save_project`
-`{ path }` — absolute path; writes `.civitas` JSON. Desktop only.
+`{ path }` writes `.civitas` JSON to an absolute path on desktop. If `data.current` is false, the scene changed during the write. The saved snapshot remains on disk and the editor keeps its current file path and dirty state.
 
 ### `open_project`
 `{ path, confirm:true }` — load `.civitas`/JSON, replacing the document. Destructive.
@@ -337,7 +385,7 @@ Imports GLB/glTF/OBJ/STL from an absolute path, registers a custom asset, option
 ## Practical limits
 
 - MCP HTTP timeout: 120 s per call, 1800 s for Cycles.
-- `apply_actions`: 24 actions, ~600 created entities per plan.
+- `apply_actions`: 24 actions and 600 new top-level entities per plan.
 - `get_scene` returns up to 1000 entities per page (default 300). Use `entityOffset` for subsequent pages.
 - Viewport `maxSize` is capped at 2560 (`capture_views` defaults to 1024). Cycles supports 3840, with a 384 MiB scene snapshot limit.
 - Imported models are stored inside the project document, so large GLBs inflate `.civitas` files.

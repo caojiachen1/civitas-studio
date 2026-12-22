@@ -24,7 +24,7 @@ node scripts/civitas.mjs status
 ```
 
 The CLI auto-scans ports 8971-8994. If it reports `Cannot reach`, start `Civitas Studio.exe` (or `npm run tauri:dev`) and start MCP from the plug icon panel.
-If a bearer token is configured, use `CIVITAS_TOKEN` privately. Never print or transmit it elsewhere. With multiple instances, pin `CIVITAS_URL=http://127.0.0.1:PORT` to the intended app before making changes. Run `node scripts/civitas.mjs tools` for the tool list. Older builds can have the same 58 tools but lack the extended screenshot schema. Check `cameras` first.
+If a bearer token is configured, use `CIVITAS_TOKEN` privately. Never print or transmit it elsewhere. With multiple instances, pin `CIVITAS_URL=http://127.0.0.1:PORT` to the intended app before making changes. Run `node scripts/civitas.mjs tools` for the tool list. Current builds expose 67 tools. Check `tools apply_actions` for `dryRun` before previewing, and `cameras` for extended screenshot support.
 
 ### Windows PowerShell 5.1
 
@@ -41,7 +41,7 @@ Use `-` for stdin with `call`, `batch`, `shot`, `styles` and `render`. File inpu
 
 ## Golden workflow
 
-1. **Read first** — use `get_scene`, `list_models` and `get_entity`. The CLI shortcut `find --kind wall` calls `get_scene` with `{"includeEntities":true,"kind":"wall"}`. Never guess ids. Use `tools <name>` to see the live schema.
+1. **Read first** — use `get_scene`, `list_models` and `get_entity`. The CLI shortcut `find --kind wall` calls `get_scene` with `{"includeEntities":true,"kind":"wall"}`. For plan distances use `find --near 0,0 --radius 5` or call the MCP/REST `find` tool. For viewport picks call `measure` with `{"from":[0.5,0.5]}`. Never guess ids. Use `tools <name>` to see the live schema.
 2. **Choose the highest-level tool** — `build_villa`, `build_room`, `generate_city`, `place_building`, `furnish_building`, `landscape_building` before hand-drawing geometry.
 3. **Batch custom work** — put walls/openings/slabs in one `apply_actions` call for a single undo step.
 4. **See the result** — `capture_views` (ring or named views) or `get_screenshot` with `eye`/`target`.
@@ -115,6 +115,14 @@ node scripts/civitas.mjs call complete_rooms '{}'
 
 Plans accept 1–24 actions and up to 600 created entities. Unsupported actions reject the full plan. A geometry failure rolls back the edits. For `clear_level` inside a batch, set `allowDestructive:true` on the plan after confirmation. The standalone tool requires `confirm:true`.
 
+### Editing without pointer gestures
+
+- Inspect positions with `find`. Use `select_entities` with `ids`, a `query` matching one page of `find`, or a live `viewport` rectangle. Verify `scene.selectedIds` before cutting, transforming or deleting.
+- Use `transform_selection` for rigid movement, `edit_dimension` for exact lengths, and `clipboard` for copy, cut and paste. A copied or cut opening includes the whole wall and its other openings. Paste uses the current level.
+- Draw adjacent rooms with `plan_room` and use `fill_floor` to cover enclosed rooms or inherit the floor below. For a recurring flight, preview `align_stair_stack` with `anchorId` before setting `apply:true`.
+- Follow [the preview workflow](references/workflows.md#preview-and-commit-a-plan) for changes spanning multiple tools. Use explicit IDs or resolve earlier creations with `as` and `{"$ref":"name"}`. Import custom assets outside the plan, then batch `place_model` using the returned model ID.
+- Re-read geometry, use `get_scene` with `includeCirculation:true` for stair checks, and inspect screenshots after editing. A preview does not reserve IDs or freeze selection, camera or placement defaults.
+
 ## Stairs and floor openings
 
 New building templates generate complete 3.2 m double-flight stairs and real openings. Catalog placement is independent. Place a stair, then call `cut_floor_opening` for the slab above. Elevator shafts can use `allAbove:true`.
@@ -186,7 +194,7 @@ Old projects retain their stored placement, scales, walls and holes. Rebuilt cat
 ## Resources
 
 - `scripts/civitas.mjs` — zero-dependency CLI: `status`, `scene`, `find`, `tools`, `call`, `batch`, `views`, `cameras`, `shot`, `styles`, `render`, `undo`, `redo`, `focus-all`. Saves screenshots and never prints base64.
-- `references/api.md` — all 58 tools, parameters, result shape, constants and limits.
+- `references/api.md` — all 67 tools, parameters, result shape, constants and limits.
 - `references/workflows.md` — full recipes: custom house, villa/interior, city generation, visual QA, import, save/open, editing, relational snapping, road junction QA, direct MCP calls, troubleshooting.
 
 ## Precision and realtime viewport

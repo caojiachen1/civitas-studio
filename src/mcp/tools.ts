@@ -8,7 +8,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { STLExporter } from 'three/addons/exporters/STLExporter.js'
 import { roofEdit } from '../editor/builders/roofs'
-import { createBlankDocument, useEditor, uid } from '../editor/store'
+import { atomicEdit, createBlankDocument, inAtomicEdit, useEditor, uid } from '../editor/store'
 import { BUILDING_TEMPLATES } from '../editor/buildings'
 import { createSampleDocument, SAMPLE_VIEW } from '../editor/sample'
 import { getEditorScene } from '../editor/engineRef'
@@ -31,13 +31,18 @@ import { loadCustomAsset } from '../models/custom'
 import { buildSceneContext } from '../ai/context'
 import { executePlan, planShouldFocus } from '../ai/executor'
 import { resolveColor } from '../editor/colors'
-import { normalizeAction } from '../ai/planParse'
+import { batchTypes, runBatch } from './batch'
+import { boundsOf, findEntities, pointSchema, querySchema } from './spatial'
+import { groupPlacementError, groupSelectionIds, transformEntity } from '../editor/groupTransform'
+import { previewStairStack } from '../editor/stairStack'
+import type { DimensionField } from '../editor/precision'
 import type { AiAction, AiActionPlan, AiExecutionResult, AiRoomType } from '../ai/types'
 import { ROOM_TYPE_LABELS } from '../ai/types'
-import { completeLevelRooms, roomCompletionSummary } from '../editor/plan'
+import { completeLevelRooms, createPlanRoom, isTopLevel, planPlacementError, roomCompletionSummary } from '../editor/plan'
 import { cutFloorOpening } from '../editor/slabHoles'
 import { checkSlabHoles, moveSlabHoles } from '../editor/builders/slabs'
 import {
+  checkBuildingPlacement,
   checkObjectPlacement,
   moveWorktopItems,
   checkOpeningPlacement,
@@ -134,6 +139,7 @@ function sceneSummary() {
     levels: state.doc.levels,
     selectedId: state.selectedId,
     selectedIds: state.selectedIds,
+    revision: state.revision,
     tool: state.tool,
     dirty: state.dirty,
     settings: state.settings,
@@ -161,7 +167,7 @@ function executeForMcp(
 ): AiExecutionResult & { scene?: ReturnType<typeof sceneSummary> } {
   const plan: AiActionPlan = { reply, actions, mode: 'local' }
   const result = executePlan(plan, { allowDestructive })
-  if (result.ok && planShouldFocus(plan) && result.focusIds.length > 0 && getEditorScene()) {
+  if (!inAtomicEdit() && result.ok && planShouldFocus(plan) && result.focusIds.length > 0 && getEditorScene()) {
     window.requestAnimationFrame(() => getEditorScene()?.focusEntityIds(result.focusIds))
   }
   return { ...result, scene: sceneSummary() }
@@ -426,6 +432,7 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
     const a = args.a !== undefined ? asPoint(args.a) : entity.a
     const b = args.b !== undefined ? asPoint(args.b) : entity.b
     if (!a || !b) return { error: '墙体控制点必须是 [x, z]。' }
+    if (typeof args.color === 'string' && !resolveColor(args.color)) return { error: '无法识别墙体颜色。' }
     const next: WallEntity = {
       ...entity,
       a,
@@ -450,6 +457,8 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
   if (entity.kind === 'opening') {
     const wall = state.doc.entities[entity.wallId]
     if (!wall || wall.kind !== 'wall') return { error: '门窗所属墙体不存在。' }
+    if (levelId !== undefined && levelId !== wall.levelId) return { error: '门窗所在楼层由宿主墙决定。' }
+    if (entity.type !== 'door' && (args.openAngle !== undefined || args.hinge !== undefined)) return { error: '仅门支持开启角度和铰链。' }
     const styles = entity.type === 'door' ? DOOR_STYLES : WINDOW_STYLES
     const style =
       typeof args.style === 'string' ? styles.find((item) => item.id === args.style) ?? null : null
@@ -629,14 +638,21 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
       rot: rotation ?? entity.rot,
       levelId: levelId ?? entity.levelId,
     })
-    if (typeof args.name === 'string' && args.name.trim()) patch.name = args.name.trim().slice(0, 60)
+    if (patch.x !== entity.x || patch.z !== entity.z || patch.rot !== entity.rot || patch.levelId !== entity.levelId) {
+      const check = checkBuildingPlacement({ ...entity, ...patch }, levelId ?? entity.levelId, entities, objectFootprints(), entity.id)
+      if (!check.valid) return { error: check.reason }
+    }
+    if (typeof args.name === 'string') {
+      if (!args.name.trim()) return { error: '建筑名称不能为空。' }
+      patch.name = args.name.trim().slice(0, 60)
+    }
     return { patch }
   }
 
   return { error: '不支持修改该构件。' }
 }
 
-function updateEntityFromArgs(args: Args) {
+function updateEntityFromArgs(args: Args, select = true) {
   const state = useEditor.getState()
   const id = str(args.id)
   const entity = state.doc.entities[id]
@@ -650,11 +666,92 @@ function updateEntityFromArgs(args: Args) {
     state.beginHistory('修改构件')
     state.updateEntity(id, built.patch, false)
   }
-  state.select(id)
+  if (select) state.select(id)
   return { id, patch: built.patch }
 }
 
+const viewportPoint: ArgumentSchema = { ...pointSchema, items: { type: 'number', minimum: 0, maximum: 1 } }
+
 export const MCP_TOOLS: McpToolSpec[] = [
+  {
+    name: 'measure',
+    title: '拾取构件与测距',
+    description: 'Pick from live viewport [u,v] in 0..1 from top left. Returns entity ID and world [x,y,z] on visible geometry or active floor (always floor in plan). Add to for distance and delta in metres.',
+    inputSchema: { type: 'object', required: ['from'], properties: { from: viewportPoint, to: viewportPoint } },
+  },
+  {
+    name: 'find',
+    title: '按位置和属性查找构件',
+    description: 'Read plan bounds in metres across levels. Filter by rect or sort by distance from near / nearId. Uses axis-aligned footprint bounds, not mesh collisions. Returns ids, entities, total, offset and limit.',
+    inputSchema: querySchema,
+  },
+  {
+    name: 'select_entities',
+    title: '多选与框选',
+    description: 'Use exactly one of ids, all (active level), query (one find page), or viewport ([left,top,right,bottom] in 0..1). Last match becomes primary. Viewport is standalone only.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
+      ids: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
+      all: { type: 'boolean' },
+      query: querySchema,
+      viewport: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1 } },
+      crossing: { type: 'boolean', description: 'Include partial viewport intersections.' },
+      mode: { type: 'string', enum: ['replace','add','remove','toggle'] },
+    } },
+  },
+  {
+    name: 'transform_selection',
+    title: '整体移动或旋转',
+    description: 'Rotate selection about origin [x,z] (default plan bounds centre) then translate by dx,dz metres. Positive degrees rotate +X toward -Z. Openings move with their host walls.',
+    inputSchema: { type: 'object', properties: {
+      dx: { type: 'number', minimum: -1000, maximum: 1000 },
+      dz: { type: 'number', minimum: -1000, maximum: 1000 },
+      rotateByDeg: { type: 'number', minimum: -3600, maximum: 3600 },
+      origin: pointSchema,
+    } },
+  },
+  {
+    name: 'clipboard',
+    title: '复制、剪切或粘贴',
+    description: 'Editor clipboard. Copy/cut includes host walls and openings. Paste on active level with optional [dx,dz] translation in metres.',
+    inputSchema: { type: 'object', required: ['operation'], properties: {
+      operation: { type: 'string', enum: ['copy','cut','paste'] }, offset: pointSchema,
+    } },
+  },
+  {
+    name: 'edit_dimension',
+    title: '编辑尺寸标注',
+    description: 'Edit wall length (fixed endpoint a/b), opening startGap/width/endGap, or slab/object sizeX/sizeZ in metres.',
+    inputSchema: { type: 'object', required: ['id','field','metres'], properties: {
+      id: { type: 'string' }, metres: { type: 'number', exclusiveMinimum: 0 },
+      field: { type: 'string', enum: ['length','startGap','width','endGap','sizeX','sizeZ'] },
+      fixed: { type: 'string', enum: ['a','b'] },
+    } },
+  },
+  {
+    name: 'plan_room',
+    title: '按平面坐标绘制房间',
+    description: 'Draw a precise rectangular room at centre x,z on active level. Share existing walls and use current set_plan_options defaults.',
+    inputSchema: { type: 'object', required: ['x','z','width','depth'], properties: {
+      x: { type: 'number', minimum: -400, maximum: 400 }, z: { type: 'number', minimum: -400, maximum: 400 },
+      width: { type: 'number', minimum: 2, maximum: 200 }, depth: { type: 'number', minimum: 2, maximum: 200 },
+    } },
+  },
+  {
+    name: 'fill_floor',
+    title: '按房间或下层轮廓铺板',
+    description: 'Fill missing slabs on the active floor using enclosed rooms or the level below.',
+    inputSchema: { type: 'object', required: ['source'], properties: {
+      source: { type: 'string', enum: ['rooms','below'] },
+    } },
+  },
+  {
+    name: 'align_stair_stack',
+    title: '预览或对齐跨层楼梯',
+    description: 'Preview stair stack candidates. Set apply=true to add or align safe flights and report skipped levels.',
+    inputSchema: { type: 'object', required: ['anchorId'], properties: {
+      anchorId: { type: 'string' }, apply: { type: 'boolean', default: false },
+    } },
+  },
   {
     name: 'get_scene',
     title: '读取场景摘要',
@@ -747,6 +844,8 @@ export const MCP_TOOLS: McpToolSpec[] = [
         polar: { type: 'number' },
         parallel: { type: 'boolean', description: 'Use parallel projection in the 3D viewport.' },
         top: { type: 'boolean', description: 'Switch to the near top-down plan view.' },
+        preset: { type: 'string', enum: ['isometric','interior','restore'] },
+        interiorId: { type: 'string', description: 'Object id from get_scene.interiorViews for preset=interior.' },
         focusId: { type: 'string', description: 'Frame this entity id with the camera.' },
       },
     },
@@ -754,7 +853,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'focus_selection',
     title: '聚焦当前选中',
-    description: 'Frame the currently selected entity with the camera.',
+    description: 'Frame the entire selection with the camera.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -979,7 +1078,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'place_model',
     title: '放置组件',
-    description: 'Place one catalog model. Omit x/z to automatically find a legal spot (indoor objects go to the nearest room, vehicles to roads, boats to water).',
+    description: 'Place a catalog or imported model. Provide x/z for custom models and offsetY placements. For catalog models, omit x/z to automatically find a legal spot (indoor objects go to the nearest room, vehicles to roads, boats to water).',
     inputSchema: {
       type: 'object',
       required: ['modelId'],
@@ -1071,11 +1170,10 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'set_active_level',
     title: '切换楼层',
-    description: 'Set the active level by zero-based index.',
+    description: 'Set the active level by levelId or zero-based index.',
     inputSchema: {
       type: 'object',
-      required: ['index'],
-      properties: { index: { type: 'integer', minimum: 0 } },
+      properties: { levelId: { type: 'string' }, index: { type: 'integer', minimum: 0 } },
     },
   },
   {
@@ -1146,7 +1244,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'modify_selected',
     title: '修改选中构件',
     description:
-      'Modify the selected entity: rotate by degrees, change wall color, move, scale, resize a slab/roof, change roof pitch/finish, or set a selected door open angle (-135..135, 0 = closed) and hinge side.',
+      'Modify the primary selected entity: rotate by degrees, change wall color, move, scale, resize a slab/roof, change roof pitch/finish, or set a selected door open angle (-135..135, 0 = closed) and hinge side.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1174,7 +1272,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'update_entity',
     title: '编辑任意构件',
     description:
-      'Edit any entity by id with kind-aware validation. Walls take a/b/height/thickness/color and move adjacent endpoints when joinWallEnds is enabled. Openings take style/offset/width/height/sill/openAngle/hinge; objects take x/z/offsetY/rot/scale/scaleX/scaleY/scaleZ; slabs take x/z/width/depth/rot/thickness/style/holes; roofs take dimensions/rot/style/finish/pitch/eaveY/overhang; paths take points/width/style/sidewalk/lanes/bridgeHeight/railings/closed; buildings take x/z/rot/name. All entities accept levelId.',
+      'Edit any entity by id with kind-aware validation. Walls take a/b/height/thickness/color and move adjacent endpoints when joinWallEnds is enabled. Openings take style/offset/width/height/sill/openAngle/hinge; objects take x/z/offsetY/rot/scale/scaleX/scaleY/scaleZ; slabs take x/z/width/depth/rot/thickness/style/holes; roofs take dimensions/rot/style/finish/pitch/eaveY/overhang; paths take points/width/style/sidewalk/lanes/bridgeHeight/railings/closed; buildings take x/z/rot/name. Openings inherit levelId from the host wall.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -1241,7 +1339,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'duplicate_selected',
     title: '复制选中构件',
-    description: 'Duplicate the selected object/slab/roof/wall/path/building and select the copy.',
+    description: 'Duplicate the entire selection including hosted openings and select the copies.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -1257,7 +1355,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
   {
     name: 'delete_selected',
     title: '删除选中构件',
-    description: 'Delete the selected entity. Undoable.',
+    description: 'Delete the entire selection including openings of deleted walls. Undoable.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -1419,12 +1517,18 @@ export const MCP_TOOLS: McpToolSpec[] = [
     name: 'apply_actions',
     title: '执行动作计划',
     description:
-      'Execute a list of editor actions as one atomic history step. Use this for complex multi-step modeling. Action types: build_villa, build_room, furnish_room, place_model, add_wall, add_opening, add_slab, draw_path, add_pond, add_roof, add_vegetation, add_level, set_active_level, modify_selected, delete_selected, clear_level, undo, redo, focus_all. clear_level requires allowDestructive=true.',
+      `Atomic edit. Use standalone tool fields with type and optional as. Refer to new IDs via {"$ref":"alias","index":0}. clear_level needs allowDestructive=true. undo/redo must stand alone. Actions: ${batchTypes.join(', ')}.`,
     inputSchema: {
       type: 'object',
       required: ['actions'],
+      additionalProperties: false,
       properties: {
-        actions: { type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 24 },
+        dryRun: { type: 'boolean', description: 'Validate against a private draft and discard it. IDs are provisional.' },
+        ifRevision: { type: 'integer', minimum: 0, description: 'Reject if scene.revision changed since inspection.' },
+        actions: { type: 'array', items: { type: 'object', required: ['type'], properties: {
+          type: { type: 'string', enum: batchTypes }, as: { type: 'string' },
+        } }, minItems: 1, maxItems: 24 },
+        focus: { type: 'boolean', description: 'Frame surviving creations after commit (default true).' },
         allowDestructive: { type: 'boolean' },
       },
     },
@@ -1544,19 +1648,36 @@ const pathStyles: Record<PathEntity['pathType'], string[]> = {
   fence: ['wood', 'metal', 'hedge', 'stone'], footpath: ['stone', 'gravel'],
 }
 
-function validateToolArgs(name: string, args: Args, path = name) {
+const editableFields: Record<Entity['kind'], string[]> = {
+  wall: ['a','b','height','thickness','color','levelId'],
+  opening: ['style','offset','width','height','sill','openAngle','hinge','levelId'],
+  object: ['x','z','offsetY','rot','rotDeg','scale','scaleX','scaleY','scaleZ','autoOpening','levelId'],
+  slab: ['x','z','width','depth','w','d','rot','rotDeg','thickness','style','holes','levelId'],
+  roof: ['x','z','width','depth','w','d','rot','rotDeg','style','finish','pitch','eaveY','overhang','levelId'],
+  path: ['points','width','style','sidewalk','lanes','bridgeHeight','railings','closed','levelId'],
+  building: ['x','z','rot','rotDeg','name','levelId'],
+}
+
+function validateToolArgs(name: string, args: Args, strict = false) {
   const spec = MCP_TOOLS.find(tool => tool.name === name)
   if (!spec) return
-  validateArgument(spec.inputSchema, args, path)
-  if (name !== 'get_scene' && args.levelId !== undefined && !findLevel(args)) throw new Error(`${path} 未知 levelId。`)
+  validateArgument(strict ? { ...spec.inputSchema, additionalProperties: false } : spec.inputSchema, args, name)
+  if (name === 'update_entity' && !Object.keys(args).some(key => key !== 'id' && Object.hasOwn(spec.inputSchema.properties!, key))) {
+    throw new Error('请至少指定一项构件属性。')
+  }
+  if (name !== 'get_scene' && args.levelId !== undefined && !findLevel(args)) throw new Error(`${name} 未知 levelId。`)
   const entity = name === 'update_entity' ? useEditor.getState().doc.entities[str(args.id)] : undefined
+  if (entity?.kind) {
+    const unsupported = Object.keys(args).filter(key => key !== 'id' && !editableFields[entity.kind].includes(key))
+    if (unsupported.length) throw new Error(`${entity.kind} 不支持修改 ${unsupported.join(', ')}。`)
+  }
   const pathType = name === 'draw_path' ? args.pathType as PathEntity['pathType']
     : entity?.kind === 'path' ? entity.pathType : undefined
   if (pathType && args.style !== undefined && !pathStyles[pathType].includes(str(args.style))) {
-    throw new Error(`${path} 的 ${pathType} 样式可选值为 ${pathStyles[pathType].join(', ')}。`)
+    throw new Error(`${name} 的 ${pathType} 样式可选值为 ${pathStyles[pathType].join(', ')}。`)
   }
   if (name === 'draw_path' && args.closed && Array.isArray(args.points) && args.points.length < 3) {
-    throw new Error(`${path} 闭合路径至少需要 3 个控制点。`)
+    throw new Error(`${name} 闭合路径至少需要 3 个控制点。`)
   }
 }
 
@@ -1564,189 +1685,6 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
   try {
     validateToolArgs(name, args)
     switch (name) {
-      case 'get_scene': {
-        const context = getContext()
-        const includeEntities = bool(args.includeEntities)
-        const limit = Math.round(num(args.entityLimit, 300, 1, 1000))
-        const levelFilter = str(args.levelId)
-        const kindFilter = str(args.kind)
-        const modelFilter = str(args.modelId)
-        const state = useEditor.getState()
-        const levelOf = (entity: Entity): string | undefined => {
-          if (entity.kind !== 'opening') return entity.levelId
-          const wall = state.doc.entities[entity.wallId]
-          return wall?.kind === 'wall' ? wall.levelId : undefined
-        }
-        const filtered = Object.values(state.doc.entities).filter((entity) => {
-          if (kindFilter && entity.kind !== kindFilter) return false
-          if (modelFilter && (entity.kind !== 'object' || entity.modelId !== modelFilter)) return false
-          if (levelFilter && levelOf(entity) !== levelFilter) return false
-          return true
-        })
-        const offset = num(args.entityOffset, 0, 0, filtered.length)
-        const entities = includeEntities ? filtered.slice(offset, offset + limit).map(entitySummary) : undefined
-        return toolResult({
-          context,
-          perf: useRuntime.getState().perf,
-          render: getEditorScene()?.getRenderDiagnostics() ?? null,
-          circulation: bool(args.includeCirculation) ? auditDocumentStairs(state.doc) : undefined,
-          view: getEditorScene()?.getView() ?? null,
-          cameraEye: getEditorScene()?.getCameraPosition() ?? null,
-          interiorViews: state.doc.entityOrder.flatMap(id=>{
-            const entity = state.doc.entities[id]
-            if (entity.kind !== 'object' || entity.levelId !== state.doc.activeLevelId) return []
-            const preset = interiorViews.find(v=>v.model === entity.modelId)
-            return preset ? [{id, label:preset.label, modelId:entity.modelId}] : []
-          }),
-          selection: selectedPayload(),
-          entities,
-          entityTotal: filtered.length,
-          entityLimit: limit,
-          entityOffset: offset,
-        })
-      }
-      case 'get_entity': {
-        const id = str(args.id)
-        const entity = useEditor.getState().doc.entities[id]
-        if (!entity) return errorResult(`未找到构件：${id || '(空)'}`)
-        const payload = entitySummary(entity)
-        if (entity.kind === 'wall') {
-          Object.assign(payload, {
-            openings: Object.values(useEditor.getState().doc.entities)
-              .filter((item): item is OpeningEntity => item.kind === 'opening' && item.wallId === id)
-              .map(entitySummary),
-          })
-        }
-        return toolResult({
-          entity: { ...entity, ...payload },
-          bounds: getEditorScene()?.getEntityBounds(id) ?? null,
-        })
-      }
-      case 'list_ui_controls': {
-        const audit = auditAutomationIds({
-          includeHidden: bool(args.includeHidden, false),
-          query: str(args.query),
-          limit: Math.round(num(args.limit, 500, 1, 1000)),
-        })
-        return toolResult({
-          total: audit.total,
-          interactive: audit.interactive,
-          missing: audit.missing,
-          duplicates: audit.duplicates,
-          count: audit.controls.length,
-          controls: audit.controls,
-        })
-      }
-      case 'list_models': {
-        const category = str(args.category).toLowerCase()
-        const query = str(args.query).toLowerCase()
-        const placement = str(args.placement)
-        const models = CATALOG_MODELS.filter((model) => {
-          if (category && model.category !== category) return false
-          if (placement && model.placement !== placement) return false
-          if (!query) return true
-          return `${model.id} ${model.name} ${(model.tags ?? []).join(' ')}`.toLowerCase().includes(query)
-        }).map((model) => ({
-          id: model.id,
-          name: model.name,
-          category: model.category,
-          tags: model.tags,
-          footprint: model.footprint,
-          height: model.height,
-          stairs: model.stairs ? {rise:model.stairs.rise,risers:model.stairs.risers,going:model.stairs.going,clearWidth:model.stairs.clearWidth,opening:model.stairs.opening} : undefined,
-          placement: model.placement,
-          wallAlign: Boolean(model.wallAlign),
-          mountHeight: model.mountHeight,
-          exterior: model.exterior,
-        }))
-        const custom = useEditor.getState().doc.customAssets.filter(asset =>
-          (!category || category === 'custom') && (!placement || placement === 'any') &&
-          (!query || `${asset.id} ${asset.name}`.toLowerCase().includes(query))
-        ).map((asset) => ({
-          id: asset.id,
-          name: asset.name,
-          category: 'custom',
-          footprint: asset.footprint,
-          height: asset.height,
-          placement: 'any',
-        }))
-        return toolResult({ models: [...models, ...custom], count: models.length + custom.length })
-      }
-      case 'get_selection':
-        return toolResult({ selection: selectedPayload() })
-      case 'select_entity': {
-        const state = useEditor.getState()
-        if (bool(args.clear)) {
-          state.select(null)
-          return toolResult({ selection: null })
-        }
-        let target: Entity | null = null
-        if (typeof args.id === 'string') target = state.doc.entities[args.id] ?? null
-        else if (typeof args.modelId === 'string') {
-          const near = [num(args.x, 0, -300, 300), num(args.z, 0, -300, 300)]
-          target = Object.values(state.doc.entities)
-            .filter((entity) => entity.kind === 'object' && entity.modelId === args.modelId)
-            .sort((a, b) => {
-              if (a.kind !== 'object' || b.kind !== 'object') return 0
-              return (
-                Math.hypot(a.x - near[0], a.z - near[1]) - Math.hypot(b.x - near[0], b.z - near[1])
-              )
-            })[0] ?? null
-        }
-        if (!target) return errorResult('没有找到匹配的构件。')
-        state.select(target.id)
-        return toolResult({ selection: selectedPayload() })
-      }
-      case 'set_camera': {
-        const engine = getEditorScene()
-        if (!engine) return errorResult('场景尚未就绪。')
-        if (typeof args.focusId === 'string') {
-          if (!useEditor.getState().doc.entities[args.focusId]) return errorResult('未找到该构件。')
-          engine.focusEntityIds([args.focusId])
-          return toolResult({ view: engine.getView(), focusId: args.focusId })
-        }
-        if (bool(args.top)) {
-          engine.topView()
-        }
-        const current = engine.getView()
-        const target = asVec3(args.target) ?? current.target
-        const eye = asVec3(args.eye)
-        let distance = current.distance
-        let azimuth = current.azimuth
-        let polar = current.polar
-        if (eye) {
-          const dx = eye[0] - target[0]
-          const dy = eye[1] - target[1]
-          const dz = eye[2] - target[2]
-          distance = Math.min(480, Math.max(0.12, Math.hypot(dx, dy, dz)))
-          polar = Math.min(Math.PI - 0.02, Math.max(0.02, Math.acos(Math.max(-1, Math.min(1, dy / (Math.hypot(dx, dy, dz) || 1))))))
-          azimuth = Math.atan2(dx, dz)
-        }
-        const view = {
-          target,
-          distance: eye ? distance : num(args.distance, current.distance, 0.12, 480),
-          azimuth: eye ? azimuth : num(args.azimuth, current.azimuth, -Math.PI * 20, Math.PI * 20),
-          polar: eye ? polar : num(args.polar, current.polar, bool(args.parallel, current.parallel ?? false) ? 0 : 0.02, Math.PI - 0.02),
-          parallel: eye ? false : bool(args.parallel, current.parallel ?? false),
-        }
-        engine.setView(view)
-        return toolResult({ view })
-      }
-      case 'focus_selection': {
-        const engine = getEditorScene()
-        if (!engine) return errorResult('场景尚未就绪。')
-        if (!useEditor.getState().selectedId) return errorResult('当前没有选中的构件。')
-        engine.focusSelection()
-        return toolResult({ view: engine.getView(), selectedId: useEditor.getState().selectedId })
-      }
-      case 'set_transform_mode': {
-        const engine = getEditorScene()
-        if (!engine) return errorResult('场景尚未就绪。')
-        const mode = str(args.mode, 'translate')
-        if (mode !== 'translate' && mode !== 'rotate') return errorResult('mode 必须是 translate 或 rotate。')
-        engine.setTransformMode(mode)
-        return toolResult({ mode })
-      }
       case 'get_screenshot': {
         const engine = getEditorScene()
         if (!engine) return errorResult('场景尚未就绪。')
@@ -1856,6 +1794,439 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           { focus: shots.focus, count: images.length, images },
           `已生成 ${images.length} 个视角：${images.map((image) => image.label).join('、')}`,
         )
+      }
+      case 'open_project': {
+        if (args.confirm !== true) return errorResult('打开项目会替换当前场景，需要 confirm=true。')
+        const path = str(args.path)
+        if (!path) return errorResult('必须提供绝对文件路径 path。')
+        const before = useEditor.getState()
+        const bytes = await readFileBytes(path)
+        if (useEditor.getState().doc !== before.doc) return errorResult('读取期间工程已更改，请重新确认后再打开。')
+        const { doc, view } = parseProjectText(new TextDecoder().decode(bytes))
+        useEditor.getState().loadDocument(doc)
+        setCurrentProjectPath(path)
+        const engine = getEditorScene()
+        if (engine) {
+          if (view) engine.setView(view)
+          else engine.focusAll()
+        }
+        return toolResult(
+          { path, projectName: doc.projectName, levels: doc.levels.length, counts: sceneSummary().counts },
+          `已打开「${doc.projectName}」`,
+        )
+      }
+      case 'import_model': {
+        const path = str(args.path)
+        if (!path) return errorResult('必须提供模型文件绝对路径 path。')
+        const before = useEditor.getState()
+        const bytes = await readFileBytes(path)
+        const fileName = path.split(/[\\/]/).pop() ?? 'imported-model.glb'
+        const asset = await importModelFromBytes(fileName, bytes)
+        const displayName = str(args.name).trim()
+        if (displayName) asset.name = displayName.slice(0, 60)
+        const loaded = await loadCustomAsset(asset)
+        if (!loaded) return errorResult('模型解析成功，但加载到场景失败。')
+        if (useEditor.getState().doc !== before.doc) return errorResult('导入期间工程已更改，请重试。')
+        useEditor.getState().registerCustomAsset(asset)
+        let placedId: string | null = null
+        if (args.x !== undefined || args.z !== undefined) {
+          const placed = placeObject(
+            asset.id,
+            num(args.x, 0, -270, 270),
+            num(args.z, 0, -270, 270),
+            num(args.rot, 0, -Math.PI * 20, Math.PI * 20),
+            num(args.scale, 1, 0.2, 8),
+          )
+          if (placed.error) {
+            return toolResult(
+              {
+                modelId: asset.id,
+                name: asset.name,
+                footprint: asset.footprint,
+                height: asset.height,
+                placed: false,
+                warning: placed.error,
+              },
+              `已导入「${asset.name}」，但指定位置无法放置：${placed.error}`,
+            )
+          }
+          placedId = placed.entity!.id
+        }
+        return toolResult(
+          {
+            modelId: asset.id,
+            name: asset.name,
+            footprint: asset.footprint,
+            height: asset.height,
+            placedId,
+          },
+          `已导入「${asset.name}」`,
+        )
+      }
+      case 'save_project': {
+        const path = str(args.path)
+        if (!path) return errorResult('必须提供绝对文件路径 path。')
+        const revision = useEditor.getState().revision
+        const payload = getProjectPayload(getEditorScene())
+        const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2))
+        await saveBytes(path, bytes)
+        const current = useEditor.getState().revision === revision
+        if (current) {
+          setCurrentProjectPath(path)
+          useEditor.getState().markClean()
+        }
+        return toolResult({ path, bytes: bytes.byteLength, current }, `已保存项目到 ${path}`)
+      }
+      case 'export_scene': {
+        const format = str(args.format) as ExportFormat
+        const path = str(args.path)
+        if (!['glb', 'gltf', 'obj', 'stl'].includes(format)) return errorResult('format 必须是 glb/gltf/obj/stl。')
+        if (!path) return errorResult('必须提供绝对文件路径 path。')
+        const exported = await exportBytes(format)
+        await saveBytes(path, exported.bytes)
+        return toolResult({ path, format, bytes: exported.bytes.length }, `已导出 ${format.toUpperCase()} 到 ${path}`)
+      }
+      case 'apply_actions': {
+        if (args.ifRevision !== undefined && args.ifRevision !== useEditor.getState().revision) {
+          return errorResult('场景版本已变化，请重新读取并检查计划。')
+        }
+        const actions = args.actions as Args[]
+        const single = actions[0]
+        const dryRun = bool(args.dryRun)
+        if (actions.length === 1 && (single.type === 'undo' || single.type === 'redo')) {
+          if (dryRun || single.as !== undefined) return errorResult('撤销/重做不支持 dryRun 或 as。')
+          if (Object.keys(single).length !== 1) return errorResult('撤销/重做无需额外参数。')
+          return dispatch(single.type, {})
+        }
+        const { steps, created, focusIds, warnings, focusAll } = runBatch(actions, bool(args.allowDestructive), (type, fields) => {
+          validateToolArgs(type, fields, true)
+          return dispatch(type, fields)
+        }, dryRun)
+        if (!dryRun && focusAll) getEditorScene()?.focusAll()
+        else if (focusIds.length && args.focus !== false) getEditorScene()?.focusEntityIds(focusIds)
+        const summary = dryRun ? '预检通过，未应用任何更改。' : steps.map(step => step.summary ?? step.type).join('；')
+        return { ...toolResult({ steps, dryRun }, summary), created, focusIds, warnings }
+      }
+      default:
+        return dispatch(name, args)
+    }
+  } catch (error) {
+    return errorResult(error instanceof Error ? error.message : String(error))
+  }
+}
+
+function dispatch(name: string, args: Args) {
+  try {
+    switch (name) {
+      case 'get_scene': {
+        const context = getContext()
+        const includeEntities = bool(args.includeEntities)
+        const limit = Math.round(num(args.entityLimit, 300, 1, 1000))
+        const levelFilter = str(args.levelId)
+        const kindFilter = str(args.kind)
+        const modelFilter = str(args.modelId)
+        const state = useEditor.getState()
+        const levelOf = (entity: Entity): string | undefined => {
+          if (entity.kind !== 'opening') return entity.levelId
+          const wall = state.doc.entities[entity.wallId]
+          return wall?.kind === 'wall' ? wall.levelId : undefined
+        }
+        const filtered = Object.values(state.doc.entities).filter((entity) => {
+          if (kindFilter && entity.kind !== kindFilter) return false
+          if (modelFilter && (entity.kind !== 'object' || entity.modelId !== modelFilter)) return false
+          if (levelFilter && levelOf(entity) !== levelFilter) return false
+          return true
+        })
+        const offset = num(args.entityOffset, 0, 0, filtered.length)
+        const entities = includeEntities ? filtered.slice(offset, offset + limit).map(entitySummary) : undefined
+        return toolResult({
+          context,
+          perf: useRuntime.getState().perf,
+          render: getEditorScene()?.getRenderDiagnostics() ?? null,
+          circulation: bool(args.includeCirculation) ? auditDocumentStairs(state.doc) : undefined,
+          view: getEditorScene()?.getView() ?? null,
+          cameraEye: getEditorScene()?.getCameraPosition() ?? null,
+          interiorViews: state.doc.entityOrder.flatMap(id=>{
+            const entity = state.doc.entities[id]
+            if (entity.kind !== 'object' || entity.levelId !== state.doc.activeLevelId) return []
+            const preset = interiorViews.find(v=>v.model === entity.modelId)
+            return preset ? [{id, label:preset.label, modelId:entity.modelId}] : []
+          }),
+          selection: selectedPayload(),
+          entities,
+          entityTotal: filtered.length,
+          entityLimit: limit,
+          entityOffset: offset,
+        })
+      }
+      case 'get_entity': {
+        const id = str(args.id)
+        const entity = useEditor.getState().doc.entities[id]
+        if (!Object.hasOwn(useEditor.getState().doc.entities, id)) return errorResult(`未找到构件：${id || '(空)'}`)
+        const payload = entitySummary(entity)
+        if (entity.kind === 'wall') {
+          Object.assign(payload, {
+            openings: Object.values(useEditor.getState().doc.entities)
+              .filter((item): item is OpeningEntity => item.kind === 'opening' && item.wallId === id)
+              .map(entitySummary),
+          })
+        }
+        return toolResult({
+          entity: { ...entity, ...payload },
+          bounds: getEditorScene()?.getEntityBounds(id) ?? null,
+        })
+      }
+      case 'list_ui_controls': {
+        const audit = auditAutomationIds({
+          includeHidden: bool(args.includeHidden, false),
+          query: str(args.query),
+          limit: Math.round(num(args.limit, 500, 1, 1000)),
+        })
+        return toolResult({
+          total: audit.total,
+          interactive: audit.interactive,
+          missing: audit.missing,
+          duplicates: audit.duplicates,
+          count: audit.controls.length,
+          controls: audit.controls,
+        })
+      }
+      case 'list_models': {
+        const category = str(args.category).toLowerCase()
+        const query = str(args.query).toLowerCase()
+        const placement = str(args.placement)
+        const models = CATALOG_MODELS.filter((model) => {
+          if (category && model.category !== category) return false
+          if (placement && model.placement !== placement) return false
+          if (!query) return true
+          return `${model.id} ${model.name} ${(model.tags ?? []).join(' ')}`.toLowerCase().includes(query)
+        }).map((model) => ({
+          id: model.id,
+          name: model.name,
+          category: model.category,
+          tags: model.tags,
+          footprint: model.footprint,
+          height: model.height,
+          stairs: model.stairs ? {rise:model.stairs.rise,risers:model.stairs.risers,going:model.stairs.going,clearWidth:model.stairs.clearWidth,opening:model.stairs.opening} : undefined,
+          placement: model.placement,
+          wallAlign: Boolean(model.wallAlign),
+          mountHeight: model.mountHeight,
+          exterior: model.exterior,
+        }))
+        const custom = useEditor.getState().doc.customAssets.filter(asset =>
+          (!category || category === 'custom') && (!placement || placement === 'any') &&
+          (!query || `${asset.id} ${asset.name}`.toLowerCase().includes(query))
+        ).map((asset) => ({
+          id: asset.id,
+          name: asset.name,
+          category: 'custom',
+          footprint: asset.footprint,
+          height: asset.height,
+          placement: 'any',
+        }))
+        return toolResult({ models: [...models, ...custom], count: models.length + custom.length })
+      }
+      case 'measure': {
+        const engine = getEditorScene()
+        if (!engine) return errorResult('场景尚未就绪。')
+        const from = engine.viewportPoint(args.from as Vec2)
+        if (!from) return errorResult('起点未击中构件或楼层基面。')
+        if (!args.to) return toolResult({ from })
+        const to = engine.viewportPoint(args.to as Vec2)
+        if (!to) return errorResult('终点未击中构件或楼层基面。')
+        const delta = to.point.map((value, i) => value - from.point[i])
+        return toolResult({ from, to, delta, distance: Math.hypot(...delta) })
+      }
+      case 'find': {
+        const { page, ...meta } = findEntities(useEditor.getState().doc, args)
+        return toolResult({ ...meta, entities: page.map(({ entity, bounds, distance }) =>
+          ({ ...entitySummary(entity), bounds, distance })) })
+      }
+      case 'select_entities': {
+        const state = useEditor.getState()
+        if ([args.ids, args.all, args.query, args.viewport].filter(Boolean).length !== 1) {
+          return errorResult('请指定 ids、all=true、query 或 viewport 中的一项。')
+        }
+        let ids: string[]
+        if (args.viewport) {
+          const engine = getEditorScene()
+          if (!engine) return errorResult('场景尚未就绪。')
+          ids = engine.viewportSelection(args.viewport as number[], bool(args.crossing))
+        } else if (args.query) {
+          ids = findEntities(state.doc, args.query as Args).ids
+        } else if (args.all) {
+          ids = state.doc.entityOrder.filter(id => {
+            const entity = state.doc.entities[id]
+            return entity.kind !== 'opening' && entity.levelId === state.doc.activeLevelId
+          })
+        } else ids = [...new Set(args.ids as string[])]
+        if (ids.some(id => !Object.hasOwn(state.doc.entities, id))) return errorResult('选区包含不存在的构件。')
+        if (args.mode === 'remove' || args.mode === 'toggle') {
+          const matches = new Set(ids)
+          const keep = state.selectedIds.filter(id => !matches.has(id))
+          if (args.mode === 'toggle') keep.push(...ids.filter(id => !state.selectedIds.includes(id)))
+          state.selectMany(keep)
+        } else state.selectMany(ids, args.mode === 'add')
+        return toolResult({ ids: useEditor.getState().selectedIds, selection: selectedPayload() })
+      }
+      case 'transform_selection': {
+        const state = useEditor.getState()
+        const source = state.doc.entities
+        const ids = groupSelectionIds(state.selectedIds, source)
+        if (!ids.length) return errorResult('当前没有选中的构件。')
+        const dx = Number(args.dx ?? 0), dz = Number(args.dz ?? 0)
+        const angle = Number(args.rotateByDeg ?? 0) * Math.PI / 180
+        if (!dx && !dz && !angle) return errorResult('请指定移动距离或旋转角度。')
+        const boxes = ids.map(id => boundsOf(state.doc, source[id]))
+        const origin: Vec2 = args.origin as Vec2 ?? [
+          (Math.min(...boxes.map(b => b[0])) + Math.max(...boxes.map(b => b[2]))) / 2,
+          (Math.min(...boxes.map(b => b[1])) + Math.max(...boxes.map(b => b[3]))) / 2,
+        ]
+        const moved = ids.map(id => transformEntity(source[id], { dx, dz, angle, origin })!)
+        const apply = () => {
+          state.beginHistory('整体变换')
+          state.transformEntities(moved, source)
+          const doc = useEditor.getState().doc
+          const error = groupPlacementError(Object.values(doc.entities), source, ids, objectFootprints(),
+            doc.levels, entity => objectModel(entity.modelId))
+          if (error) throw new Error(error)
+        }
+        if (inAtomicEdit()) apply()
+        else atomicEdit('整体变换', apply)
+        const doc = useEditor.getState().doc
+        return toolResult({ ids, origin, changed: doc.entityOrder.filter(id => doc.entities[id] !== source[id]) })
+      }
+      case 'clipboard': {
+        const state = useEditor.getState()
+        if (args.operation === 'paste') {
+          if (!state.clipboard?.entities.length) return errorResult('编辑器剪贴板为空。')
+          state.pasteClipboard(args.offset as Vec2 | undefined)
+        } else {
+          if (!state.selectedIds.length) return errorResult('当前没有选中的构件。')
+          if (args.offset) return errorResult('仅粘贴支持 offset。')
+          if (args.operation === 'copy') state.copySelected()
+          else state.cutSelected()
+        }
+        const next = useEditor.getState()
+        return toolResult({ sourceIds: next.clipboard?.entities.map(e => e.id), selectedIds: next.selectedIds,
+          pastedIds: next.doc.entityOrder.filter(id => !Object.hasOwn(state.doc.entities, id)) })
+      }
+      case 'edit_dimension': {
+        const id = str(args.id)
+        const error = useEditor.getState().editDimension(id, args.field as DimensionField, Number(args.metres),
+          args.fixed === 'b' ? 'b' : 'a')
+        if (error) return errorResult(error)
+        return toolResult({ entity: entitySummary(useEditor.getState().doc.entities[id]) })
+      }
+      case 'plan_room': {
+        const { doc, toolOptions, addEntities } = useEditor.getState()
+        const level = doc.levels.find(l => l.id === doc.activeLevelId)!
+        const rect = { x: Number(args.x), z: Number(args.z), w: Number(args.width), d: Number(args.depth) }
+        const error = planPlacementError(rect, doc, toolOptions.wall.thickness)
+        if (error) return errorResult(error)
+        const entities = createPlanRoom(rect, level, doc, toolOptions, toolOptions.plan, isTopLevel(doc, level.id))
+        if (entities.length) addEntities(entities)
+        return toolResult({ ids: entities.map(e => e.id), sharedWalls: 4 - entities.filter(e => e.kind === 'wall').length })
+      }
+      case 'fill_floor': {
+        const state = useEditor.getState()
+        const result = args.source === 'below' ? state.fillFromBelow() : state.fillRooms()
+        if (!result.slabs.length && result.warning) return errorResult(result.message)
+        return toolResult({ ids: result.slabs.map(e => e.id), warning: result.warning }, result.message)
+      }
+      case 'align_stair_stack': {
+        const state = useEditor.getState()
+        const id = str(args.anchorId)
+        const plan = previewStairStack(state.doc, id)
+        if (plan.error) return errorResult(plan.error)
+        const result = args.apply ? state.alignStairStack(id) : undefined
+        return toolResult({ plan, result }, result?.message)
+      }
+      case 'get_selection':
+        return toolResult({ selection: selectedPayload(), ids: useEditor.getState().selectedIds,
+          clipboardCount: useEditor.getState().clipboard?.entities.length ?? 0 })
+      case 'select_entity': {
+        const state = useEditor.getState()
+        if (bool(args.clear)) {
+          state.select(null)
+          return toolResult({ selection: null })
+        }
+        let target: Entity | null = null
+        if (typeof args.id === 'string') {
+          if (Object.hasOwn(state.doc.entities, args.id)) target = state.doc.entities[args.id]
+        } else if (typeof args.modelId === 'string') {
+          const near = [num(args.x, 0, -300, 300), num(args.z, 0, -300, 300)]
+          target = Object.values(state.doc.entities)
+            .filter((entity) => entity.kind === 'object' && entity.modelId === args.modelId)
+            .sort((a, b) => {
+              if (a.kind !== 'object' || b.kind !== 'object') return 0
+              return (
+                Math.hypot(a.x - near[0], a.z - near[1]) - Math.hypot(b.x - near[0], b.z - near[1])
+              )
+            })[0] ?? null
+        }
+        if (!target) return errorResult('没有找到匹配的构件。')
+        state.select(target.id)
+        return toolResult({ selection: selectedPayload() })
+      }
+      case 'set_camera': {
+        const engine = getEditorScene()
+        if (!engine) return errorResult('场景尚未就绪。')
+        if (args.preset) {
+          if (args.preset === 'interior') {
+            const id = str(args.interiorId)
+            if (!id || !engine.interiorView(id)) return errorResult('请指定有效的室内机位 interiorId。')
+            engine.showInterior(id)
+          } else if (args.preset === 'restore') engine.restoreOverview()
+          else engine.isometricView()
+          return toolResult({ view: engine.getView() })
+        }
+        if (typeof args.focusId === 'string') {
+          if (!useEditor.getState().doc.entities[args.focusId]) return errorResult('未找到该构件。')
+          engine.focusEntityIds([args.focusId])
+          return toolResult({ view: engine.getView(), focusId: args.focusId })
+        }
+        if (bool(args.top)) {
+          engine.topView()
+        }
+        const current = engine.getView()
+        const target = asVec3(args.target) ?? current.target
+        const eye = asVec3(args.eye)
+        let distance = current.distance
+        let azimuth = current.azimuth
+        let polar = current.polar
+        if (eye) {
+          const dx = eye[0] - target[0]
+          const dy = eye[1] - target[1]
+          const dz = eye[2] - target[2]
+          distance = Math.min(480, Math.max(0.12, Math.hypot(dx, dy, dz)))
+          polar = Math.min(Math.PI - 0.02, Math.max(0.02, Math.acos(Math.max(-1, Math.min(1, dy / (Math.hypot(dx, dy, dz) || 1))))))
+          azimuth = Math.atan2(dx, dz)
+        }
+        const view = {
+          target,
+          distance: eye ? distance : num(args.distance, current.distance, 0.12, 480),
+          azimuth: eye ? azimuth : num(args.azimuth, current.azimuth, -Math.PI * 20, Math.PI * 20),
+          polar: eye ? polar : num(args.polar, current.polar, bool(args.parallel, current.parallel ?? false) ? 0 : 0.02, Math.PI - 0.02),
+          parallel: eye ? false : bool(args.parallel, current.parallel ?? false),
+        }
+        engine.setView(view)
+        return toolResult({ view })
+      }
+      case 'focus_selection': {
+        const engine = getEditorScene()
+        if (!engine) return errorResult('场景尚未就绪。')
+        if (!useEditor.getState().selectedId) return errorResult('当前没有选中的构件。')
+        engine.focusSelection()
+        return toolResult({ view: engine.getView(), selectedId: useEditor.getState().selectedId })
+      }
+      case 'set_transform_mode': {
+        const engine = getEditorScene()
+        if (!engine) return errorResult('场景尚未就绪。')
+        const mode = str(args.mode, 'translate')
+        if (mode !== 'translate' && mode !== 'rotate') return errorResult('mode 必须是 translate 或 rotate。')
+        engine.setTransformMode(mode)
+        return toolResult({ mode })
       }
       case 'build_villa':
         return runSingle(
@@ -2163,11 +2534,12 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         )
       case 'add_level':
         return runSingle({ type: 'add_level', inheritSlabs: bool(args.inheritSlabs, true) }, 'MCP add_level')
-      case 'set_active_level':
-        return runSingle(
-          { type: 'set_active_level', index: args.index as number },
-          'MCP set_active_level',
-        )
+      case 'set_active_level': {
+        if ((args.levelId === undefined) === (args.index === undefined)) return errorResult('请指定 levelId 或 index 中的一项。')
+        const index = args.levelId === undefined ? Number(args.index)
+          : useEditor.getState().doc.levels.findIndex(level => level.id === args.levelId)
+        return runSingle({ type: 'set_active_level', index }, 'MCP set_active_level')
+      }
       case 'update_level': {
         const level = findLevel(args)
         if (!level) return errorResult('未找到该楼层。')
@@ -2256,25 +2628,22 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         useEditor.getState().setPlanOptions(patch)
         return toolResult({ plan: useEditor.getState().toolOptions.plan })
       }
-      case 'modify_selected':
-        return runSingle(
-          {
-            type: 'modify_selected',
-            rotateByDeg: args.rotateByDeg === undefined ? undefined : num(args.rotateByDeg, 0, -720, 720),
-            color: typeof args.color === 'string' ? args.color : undefined,
-            x: args.x === undefined ? undefined : num(args.x, 0, -270, 270),
-            z: args.z === undefined ? undefined : num(args.z, 0, -270, 270),
-            scale: args.scale === undefined ? undefined : num(args.scale, 1, 0.2, 8),
-            height: args.height === undefined ? undefined : num(args.height, 3.2, 0.6, 8),
-            width: args.width === undefined ? undefined : num(args.width, 6, 0.4, 120),
-            depth: args.depth === undefined ? undefined : num(args.depth, 4, 0.4, 120),
-            pitch: args.pitch === undefined ? undefined : num(args.pitch, 28, 0, 65),
-            finish: typeof args.finish === 'string' ? (args.finish as 'terracotta' | 'slate' | 'charcoal' | 'copper' | 'shingle') : undefined,
-            openAngle: args.openAngle === undefined ? undefined : num(args.openAngle, 0, -135, 135),
-            hinge: args.hinge === 'left' || args.hinge === 'right' ? args.hinge : undefined,
-          },
-          'MCP modify_selected',
-        )
+      case 'modify_selected': {
+        const state = useEditor.getState()
+        const entity = state.selectedId ? state.doc.entities[state.selectedId] : null
+        if (!entity) return errorResult('当前没有选中的构件。')
+        const { rotateByDeg, ...fields } = args
+        if (typeof rotateByDeg === 'number') {
+          if (!('rot' in entity)) return errorResult('该构件不支持单独旋转，请使用 transform_selection。')
+          fields.rot = entity.rot + rotateByDeg * Math.PI / 180
+        }
+        const patch = { ...fields, id: entity.id }
+        validateToolArgs('update_entity', patch, true)
+        const updated = updateEntityFromArgs(patch, false)
+        if (updated.error) return errorResult(updated.error)
+        return { ...toolResult({ id: entity.id, patch: updated.patch, selection: selectedPayload() }, '已修改主选构件'),
+          created: 0, warnings: [], focusIds: [] }
+      }
       case 'update_entity': {
         const updated = updateEntityFromArgs(args)
         if (updated.error) return errorResult(updated.error)
@@ -2284,15 +2653,21 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           `已修改${kind} ${updated.id}`,
         )
       }
-      case 'delete_selected':
-        return runSingle({ type: 'delete_selected' }, 'MCP delete_selected')
+      case 'delete_selected': {
+        const state = useEditor.getState()
+        if (!state.selectedIds.length) return errorResult('当前没有选中的构件。')
+        state.removeEntities(state.selectedIds)
+        const next = useEditor.getState()
+        const removed = state.doc.entityOrder.filter(id => !Object.hasOwn(next.doc.entities, id))
+        return toolResult({ removed }, `已删除 ${removed.length} 个构件`)
+      }
       case 'duplicate_selected': {
         const state = useEditor.getState()
         if (!state.selectedId) return errorResult('当前没有选中的构件。')
         state.duplicateSelected()
         const next = useEditor.getState()
         return toolResult(
-          { selectedId: next.selectedId, selection: selectedPayload() },
+          { selectedId: next.selectedId, selectedIds: next.selectedIds, selection: selectedPayload() },
           next.selectedId ? `已复制为 ${next.selectedId}` : '该构件无法复制。',
         )
       }
@@ -2301,20 +2676,24 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           ? args.ids.filter((item): item is string => typeof item === 'string')
           : []
         const state = useEditor.getState()
-        const existing = ids.filter((id) => Boolean(state.doc.entities[id]))
+        const existing = [...new Set(ids)].filter((id) => Object.hasOwn(state.doc.entities, id))
         if (existing.length === 0) return errorResult('没有找到可删除的构件。')
         state.removeEntities(existing, true)
+        const next = useEditor.getState()
+        const removed = state.doc.entityOrder.filter(id => !Object.hasOwn(next.doc.entities, id))
         return toolResult(
-          { removed: existing, missing: ids.filter((id) => !existing.includes(id)) },
-          `已删除 ${existing.length} 个构件`,
+          { removed, missing: ids.filter(id => !Object.hasOwn(state.doc.entities, id)) },
+          `已删除 ${removed.length} 个构件`,
         )
       }
       case 'clear_level':
         if (args.confirm !== true) return errorResult('清空楼层需要 confirm=true。')
         return runSingle({ type: 'clear_level' }, 'MCP clear_level', true)
       case 'undo':
+        if (!useEditor.getState().past.length) return errorResult('没有可撤销的操作。')
         return runSingle({ type: 'undo' }, 'MCP undo')
       case 'redo':
+        if (!useEditor.getState().future.length) return errorResult('没有可重做的操作。')
         return runSingle({ type: 'redo' }, 'MCP redo')
       case 'focus_all':
         return runSingle({ type: 'focus_all' }, 'MCP focus_all')
@@ -2339,8 +2718,14 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const z = num(args.z, getEditorScene()?.getView().target[2] ?? 0, -400, 400)
         const rot = num(args.rot, 0, -Math.PI * 2, Math.PI * 2)
         const template = BUILDING_TEMPLATES.find((item) => item.id === templateId)!
+        const floors = args.floors === undefined ? template.floors : Math.round(num(args.floors, template.floors, 1, 24))
+        const { doc } = useEditor.getState()
+        const check = checkBuildingPlacement({
+          x, z, rot, width: template.width, depth: template.depth, balconyDepth: !template.glassy && floors > 1 ? 1.5 : 0,
+        }, doc.activeLevelId, Object.values(doc.entities), objectFootprints())
+        if (!check.valid) return errorResult(check.reason)
         const id = useEditor.getState().placeBuilding(templateId as BuildingTemplateId, x, z, rot, {
-          floors: args.floors === undefined ? template.floors : Math.round(num(args.floors, template.floors, 1, 24)),
+          floors,
           wallColor: typeof args.wallColor === 'string' ? args.wallColor : undefined,
           roofFinish: ['terracotta', 'slate', 'charcoal', 'copper', 'shingle'].includes(str(args.roofFinish))
             ? (str(args.roofFinish) as 'terracotta' | 'slate' | 'charcoal' | 'copper' | 'shingle')
@@ -2352,7 +2737,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           garden: bool(args.garden, false),
         })
         if (!id) return errorResult('当前楼层无法放置建筑。')
-        window.requestAnimationFrame(() => getEditorScene()?.focusEntityIds([id]))
+        if (!inAtomicEdit() && getEditorScene()) window.requestAnimationFrame(() => getEditorScene()?.focusEntityIds([id]))
         return toolResult({ id, templateId, scene: sceneSummary() }, `已放置建筑 ${templateId}`)
       }
       case 'place_skyline': {
@@ -2362,7 +2747,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         const centerZ = num(args.centerZ, view?.target[2] ?? 0, -240, 240)
         const placed = useEditor.getState().placeSkyline(centerX, centerZ, count)
         if (!placed) return errorResult('当前无法放置天际线：请先退出建筑内部编辑。')
-        window.requestAnimationFrame(() => getEditorScene()?.focusAll())
+        if (!inAtomicEdit() && getEditorScene()) window.requestAnimationFrame(() => getEditorScene()?.focusAll())
         return toolResult(
           { count: placed, centerX, centerZ },
           `已生成 ${placed} 栋建筑的天际线`,
@@ -2394,7 +2779,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           center,
         )
         if (!result) return errorResult('当前无法生成城市：请先退出建筑内部编辑。')
-        window.requestAnimationFrame(() => getEditorScene()?.focusAll())
+        if (!inAtomicEdit() && getEditorScene()) window.requestAnimationFrame(() => getEditorScene()?.focusAll())
         return toolResult(
           {
             name: result.name,
@@ -2525,107 +2910,6 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         useEditor.getState().setProjectName(name)
         return toolResult({ projectName: name }, `项目已重命名为「${name}」`)
       }
-      case 'open_project': {
-        if (args.confirm !== true) return errorResult('打开项目会替换当前场景，需要 confirm=true。')
-        const path = str(args.path)
-        if (!path) return errorResult('必须提供绝对文件路径 path。')
-        const bytes = await readFileBytes(path)
-        const { doc, view } = parseProjectText(new TextDecoder().decode(bytes))
-        useEditor.getState().loadDocument(doc)
-        setCurrentProjectPath(path)
-        const engine = getEditorScene()
-        if (engine) {
-          if (view) engine.setView(view)
-          else engine.focusAll()
-        }
-        return toolResult(
-          { path, projectName: doc.projectName, levels: doc.levels.length, counts: sceneSummary().counts },
-          `已打开「${doc.projectName}」`,
-        )
-      }
-      case 'import_model': {
-        const path = str(args.path)
-        if (!path) return errorResult('必须提供模型文件绝对路径 path。')
-        const bytes = await readFileBytes(path)
-        const fileName = path.split(/[\\/]/).pop() ?? 'imported-model.glb'
-        const asset = await importModelFromBytes(fileName, bytes)
-        const displayName = str(args.name).trim()
-        if (displayName) asset.name = displayName.slice(0, 60)
-        const loaded = await loadCustomAsset(asset)
-        if (!loaded) return errorResult('模型解析成功，但加载到场景失败。')
-        useEditor.getState().registerCustomAsset(asset)
-        let placedId: string | null = null
-        if (args.x !== undefined || args.z !== undefined) {
-          const placed = placeObject(
-            asset.id,
-            num(args.x, 0, -270, 270),
-            num(args.z, 0, -270, 270),
-            num(args.rot, 0, -Math.PI * 20, Math.PI * 20),
-            num(args.scale, 1, 0.2, 8),
-          )
-          if (placed.error) {
-            return toolResult(
-              {
-                modelId: asset.id,
-                name: asset.name,
-                footprint: asset.footprint,
-                height: asset.height,
-                placed: false,
-                warning: placed.error,
-              },
-              `已导入「${asset.name}」，但指定位置无法放置：${placed.error}`,
-            )
-          }
-          placedId = placed.entity!.id
-        }
-        return toolResult(
-          {
-            modelId: asset.id,
-            name: asset.name,
-            footprint: asset.footprint,
-            height: asset.height,
-            placedId,
-          },
-          `已导入「${asset.name}」`,
-        )
-      }
-      case 'apply_actions': {
-        const actions: AiAction[] = []
-        for (const [index, action] of (args.actions as Args[]).entries()) {
-          const path = `actions[${index}].${str(action.type, '?')}`
-          // clear_level is authorized by allowDestructive on the enclosing plan.
-          if (action.type !== 'clear_level') validateToolArgs(str(action.type), action, path)
-          const warnings: string[] = []
-          const normalized = normalizeAction(action, warnings)
-          if (!normalized) return errorResult(`${path} 无效，未执行任何操作。${warnings.join('；')}`)
-          if (normalized.type === 'add_slab' && Array.isArray(action.holes) &&
-              (normalized.holes?.length ?? 0) !== action.holes.length) {
-            return errorResult(`${path} 需要有效的矩形洞口尺寸。`)
-          }
-          actions.push(normalized)
-        }
-        return executeForMcp(actions, 'MCP apply_actions', bool(args.allowDestructive))
-      }
-      case 'save_project': {
-        const path = str(args.path)
-        if (!path) return errorResult('必须提供绝对文件路径 path。')
-        const revision = useEditor.getState().revision
-        const payload = getProjectPayload(getEditorScene())
-        const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2))
-        await saveBytes(path, bytes)
-        setCurrentProjectPath(path)
-        if (useEditor.getState().revision === revision) useEditor.getState().markClean()
-        return toolResult({ path, bytes: bytes.byteLength }, `已保存项目到 ${path}`)
-      }
-      case 'export_scene': {
-        const format = str(args.format) as ExportFormat
-        const path = str(args.path)
-        if (!['glb', 'gltf', 'obj', 'stl'].includes(format)) return errorResult('format 必须是 glb/gltf/obj/stl。')
-        if (!path) return errorResult('必须提供绝对文件路径 path。')
-        const exported = await exportBytes(format)
-        await saveBytes(path, exported.bytes)
-        return toolResult({ path, format, bytes: exported.bytes.length }, `已导出 ${format.toUpperCase()} 到 ${path}`)
-      }
       case 'new_project': {
         if (args.confirm !== true) return errorResult('新建项目需要 confirm=true。')
         const store = useEditor.getState()
@@ -2636,7 +2920,6 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         return toolResult(sceneSummary(), bool(args.sample) ? '已载入示例项目' : '已新建空白项目')
       }
       default:
-        if (name === 'find') return errorResult('find 是 CLI 命令。请调用 get_scene 并传入 {"includeEntities":true,"kind":"wall"} 等过滤条件。')
         return errorResult(`未知工具：${name}`)
     }
   } catch (error) {

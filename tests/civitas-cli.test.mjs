@@ -13,6 +13,7 @@ const run = promisify(execFile)
 
 test('CLI accepts UTF-8 stdin, keeps JSON complete and searches later entity pages', async t => {
   const calls = []
+  let supportsPreview = true
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     const send = payload => res.end(JSON.stringify(payload))
@@ -21,7 +22,8 @@ test('CLI accepts UTF-8 stdin, keeps JSON complete and searches later entity pag
     for await (const chunk of req.setEncoding('utf8')) body += chunk
     const args = JSON.parse(body)
     calls.push([req.url, args])
-    if (req.url === '/mcp') return send({result:{tools:[{name:'get_scene',inputSchema:{type:'object'}}]}})
+    if (req.url === '/mcp') return send({result:{tools:[{name:'get_scene',inputSchema:{type:'object'}},{name:'apply_actions',inputSchema:{properties:supportsPreview?{dryRun:{},ifRevision:{}}:{}}}]}})
+    if (req.url === '/api/tools/find') return send({ok:true,data:{offset:0,total:1,entities:[{id:'nearest',distance:0}]}})
     if (req.url === '/api/tools/get_scene') {
       const offset = args.entityOffset
       const entity = offset ? {id:'second',kind:'wall',a:[0,0],b:[5,0]} : {id:'first',kind:'wall'}
@@ -49,7 +51,17 @@ test('CLI accepts UTF-8 stdin, keeps JSON complete and searches later entity pag
   const walls = await invoke(['find','--kind','wall','--query','second'])
   assert.deepEqual(walls,[{id:'second',kind:'wall',a:[0,0],b:[5,0]}])
   assert.equal((await invoke(['tools','get_scene'])).inputSchema.type,'object')
+  const close = await invoke(['find','--near','-2,3','--radius','0','--rect','-3,0,0,4','--contained'])
+  assert.equal(close[0].id,'nearest')
+  assert.deepEqual(calls.at(-1),['/api/tools/find',{near:[-2,3],radius:0,rect:[-3,0,0,4],contained:true,offset:0,limit:1000}])
+  await invoke(['batch','-','--dry-run','--if-revision','4'],JSON.stringify(actions))
+  assert.deepEqual(calls.at(-1),['/api/tools/apply_actions',{actions,dryRun:true,ifRevision:4}])
+  supportsPreview = false
+  await assert.rejects(invoke(['batch','-','--dry-run'],JSON.stringify(actions)),/No actions sent/)
+  assert.equal(calls.at(-1)[0],'/mcp')
   const count = calls.length
+  await assert.rejects(invoke(['find','--near','1,']),/comma-separated/)
+  await assert.rejects(invoke(['call','apply_actions','-','--dry-run'],JSON.stringify({actions})),/No actions sent/)
   await assert.rejects(invoke(['call','set_project_name','{name:test}']), /PowerShell/)
   await assert.rejects(invoke(['call','build_villa','[]']), /JSON object/)
   assert.equal(calls.length,count)

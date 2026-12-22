@@ -2,14 +2,14 @@
 
 A desktop 3D city & building construction studio built with Tauri 2, React 19 and Three.js. Draw freeform roads, rivers and bridges, assemble walls/doors/windows/roofs, place whole building templates that open into editable shells/interiors, furnish rooms from a 216-piece catalog, and export the result as GLB/glTF/OBJ/STL. A built-in AI Copilot can also build and edit the scene from natural-language instructions.
 
-> **AI agents receiving this repo:** start at [`AGENTS.md`](AGENTS.md). It explains how to run the desktop app, connect to the local MCP API, import the bundled `drive-civitas-studio` skill (`npm run skill:install`), and verify all 58 tools.
+> **AI agents receiving this repo:** start at [`AGENTS.md`](AGENTS.md). It explains how to run the desktop app, connect to the local MCP API, import the bundled `drive-civitas-studio` skill (`npm run skill:install`), and verify all 67 tools.
 
 ## Highlights
 
 - **AI Copilot** — press `Ctrl+K` and describe what you want. It turns Chinese/English requests into validated editor actions: whole villas, individual furnished rooms, furniture, freeform roads/rivers/bridges/ponds, vegetation, roofs, walls/doors/windows/slabs, levels, selected-object edits, and opening/closing doors to a chosen angle. With an OpenAI-compatible provider it also **sees the live scene**: current view or multi-angle screenshots are attached to every request, and a result snapshot is shown after each build. The local planner works offline; an optional OpenAI-compatible provider can be configured for stronger language understanding. Every AI plan is a single undo step, and dangerous actions require confirmation.
-- **External agent API (MCP)** — the desktop build serves MCP over HTTP on `127.0.0.1` plus a plain REST mirror, exposing 58 tools (`build_room`, `add_wall`, `capture_views`, `generate_city`, `furnish_building`, …). Screenshots come back as native MCP image content, so an external agent can look at the scene from any angle, act, and look again. Any third-party agent can connect to the running app and drive AI auto-modeling end to end. Localhost-only, optional bearer token, whitelisted action schemas, and destructive calls require `confirm=true`.
+- **External agent API (MCP)** — the desktop build serves MCP over HTTP on `127.0.0.1` plus a plain REST mirror, exposing 67 tools (`build_room`, `add_wall`, `capture_views`, `generate_city`, `furnish_building`, …). Screenshots come back as native MCP image content, so an external agent can look at the scene from any angle, act, and look again. Any third-party agent can connect to the running app and drive AI auto-modeling end to end. Localhost-only, optional bearer token, whitelisted action schemas, and destructive calls require `confirm=true`.
 - **Windows UI automation ready** — every control has a unique automation id exposed through WebView2 UIA (stable ids for key controls, generated scope/label ids for the rest), the 3D canvas is `civitas-viewport`, and the window starts maximized. `list_ui_controls` returns the full inventory for agents.
-- **Bundled agent skill** — `.agents/skills/drive-civitas-studio/` contains a ready-to-import skill in the vendor-neutral Agent Skills layout (SKILL.md, full 58-tool API reference, workflow recipes, and a zero-dependency CLI). `npm run skill:install` copies it to the generic user-level `~/.agents/skills`; AI agents receiving this repo should start at `AGENTS.md`.
+- **Bundled agent skill** — `.agents/skills/drive-civitas-studio/` contains a ready-to-import skill in the vendor-neutral Agent Skills layout (SKILL.md, full 67-tool API reference, workflow recipes, and a zero-dependency CLI). `npm run skill:install` copies it to the generic user-level `~/.agents/skills`; AI agents receiving this repo should start at `AGENTS.md`.
 - **One-click city generator** — the Build-City workspace generates a complete district in a single undo step: road grid with sidewalks and crosswalks, residential blocks or glass towers, a central park (pond, gazebo or plaza), street trees, lamps, benches, planters and parked cars. Four presets (lakeside town, downtown blocks, garden suburb, riverside district) and three sizes; it automatically finds free ground next to the existing scene.
 - **Furnish and landscape in one click** — closed rooms are detected (including rooms sharing a wall) and typed as living room, bedroom, kitchen/dining, bathroom, office or open-plan lobby, then furnished from the existing catalog while avoiding doors, stairs and overlaps. Any building can also get a generated front path, trees, flower beds, lamps, benches and an office plaza.
 - **Architectural plans** — switch between a perspective model and a north-up orthographic floor plan. The plan shows the active level with wall cuts, swing symbols, a scale bar, editable dimensions and room areas. Use the ribbon to draw rooms or walls, measure distances and choose units. Search the project browser by name or ID to locate a component and open its properties.
@@ -153,21 +153,27 @@ node $cli find --kind opening
 '{"eye":[12,6,17],"target":[0,1,0]}' | node $cli shot - --clean --png --out shots
 ```
 
-`tools <name>` prints the running app's input schema. Check for `draw_path.style` and `get_scene.entityOffset` in the schema when identifying older builds with 58 tools. The CLI command `find` uses `get_scene` and pages through results. REST and MCP clients call `get_scene` with `includeEntities:true` and optional `kind`, `levelId`, `modelId`, `entityOffset` and `entityLimit`. [PowerShell REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) cover Chinese text and image decoding.
+`tools <name>` prints the running app's input schema. Check for `apply_actions.dryRun` before sending a preview to an older app. The CLI checks support automatically. For spatial queries use `find` over MCP or REST, or run `node .agents/skills/drive-civitas-studio/scripts/civitas.mjs find --kind wall --near 0,0 --radius 5`. Plain CLI filters page through `get_scene` for compatibility. [PowerShell REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) cover Chinese text and image decoding.
 
-### Tools (58)
+### Tools (67)
 
 | Group | Tools |
 | --- | --- |
-| Read | `get_scene` `get_entity` `list_ui_controls` `list_models` `get_selection` |
-| View & vision | `select_entity` `set_camera` `focus_selection` `set_transform_mode` `focus_all` `get_screenshot` `capture_views` |
+| Read | `find` `measure` `get_scene` `get_entity` `list_ui_controls` `list_models` `get_selection` |
+| View & vision | `select_entity` `select_entities` `set_camera` `focus_selection` `set_transform_mode` `focus_all` `get_screenshot` `capture_views` |
 | Build | `build_villa` `build_room` `add_wall` `add_opening` `add_slab` `cut_floor_opening` `furnish_room` `place_model` `draw_path` `add_pond` `add_roof` `add_vegetation` |
-| Edit | `modify_selected` `update_entity` `duplicate_selected` `delete_selected` `delete_entities` `clear_level` `undo` `redo` |
-| Levels & plan | `add_level` `set_active_level` `update_level` `duplicate_level` `delete_level` `complete_rooms` `set_plan_options` |
+| Edit | `transform_selection` `clipboard` `edit_dimension` `modify_selected` `update_entity` `duplicate_selected` `delete_selected` `delete_entities` `clear_level` `undo` `redo` |
+| Levels & plan | `plan_room` `fill_floor` `align_stair_stack` `add_level` `set_active_level` `update_level` `duplicate_level` `delete_level` `complete_rooms` `set_plan_options` |
 | Buildings | `list_building_templates` `place_building` `place_skyline` `generate_city` `furnish_building` `landscape_building` `enter_building` `exit_building` `set_building_mode` |
-| Batch | `apply_actions` (same validated action plan the built-in Copilot uses) |
+| Batch | `apply_actions` (atomic edits, preflight and references to newly created IDs) |
 | Files & project | `save_project` `open_project` `new_project` `set_project_name` `import_model` `export_scene` |
 | Settings | `set_settings` `set_quality` `set_visual_style` |
+
+### Automating an editing session
+
+Use `get_scene` to inspect the active project, level and revision. For a live viewport screenshot, `measure` maps normalized coordinates to a picked ID and a world point. Use `find` for world-space bounds, then `select_entities` by explicit IDs, a query or viewport rectangle. `transform_selection` rotates and translates the group. `clipboard` copies or cuts the selection and pastes on the active floor. A selected opening brings its host wall and siblings along for copy, cut and group transforms. Deleting an opening alone leaves its wall intact.
+
+For complex edits, [preview and commit a plan](.agents/skills/drive-civitas-studio/references/workflows.md#preview-and-commit-a-plan). The batch accepts 1–24 actions and up to 600 new top-level entities. Use `as` and `{"$ref":"name"}` to connect steps. The editor publishes a successful batch once and records document edits as one undo step. A failed batch leaves the document, history, selection and clipboard intact. Use standalone calls for import, export, file changes, building entry/exit, rendering and viewport picking. Import a model once, then use its returned ID in batch `place_model` actions.
 
 Check the REST result's `ok` field even on HTTP 200. MCP clients can check `result.isError` and read `result.structuredContent`. Editor results include `scene` and may include `summary`, `data` or `error`. Action plans report `created`, `focusIds` and `warnings` at the top level. Malformed requests can fail before reaching the editor and have no scene. `get_scene` also returns the live camera, settings and undo/redo labels; `get_entity` returns all editable fields plus bounds.
 
@@ -200,7 +206,7 @@ This repository ships a complete skill for agents that should operate the app:
 ```text
 .agents/skills/drive-civitas-studio/
 ├── SKILL.md                 # trigger words, golden workflow, critical rules
-├── references/api.md        # all 58 tools, result shape, limits
+├── references/api.md        # all 67 tools, result shape, limits
 ├── references/workflows.md  # recipes: custom house, city, interior, visual QA, import, troubleshooting
 └── scripts/civitas.mjs      # status/scene/find/call/batch/views/shot CLI, saves screenshots
 ```
@@ -208,7 +214,7 @@ This repository ships a complete skill for agents that should operate the app:
 - **Project-level** — the skill lives in the generic `.agents/skills/` directory. Agents that support the Agent Skills convention can load it directly; otherwise point them at `SKILL.md` or install the user-level copy.
 - **Install for all projects** — `npm run skill:install` updates the four bundled files in `~/.agents/skills/drive-civitas-studio` and keeps other files such as screenshots (optional `--target <dir>`, `--dry-run`).
 - **Other runtimes** — read `SKILL.md` directly and use `scripts/civitas.mjs` or the raw REST/MCP endpoints; no installation required.
-- **AI receiving this repo** — read `AGENTS.md` for the complete handoff: start the desktop app, wait for MCP, install the skill, and verify with `node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools` (must print 58 tools).
+- **AI receiving this repo** — read `AGENTS.md` for the complete handoff: start the desktop app, wait for MCP, install the skill, and verify with `node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools` (must print 67 tools).
 
 ### Safety model
 
@@ -277,6 +283,6 @@ Object placement uses the rendered part triangles and loaded imported meshes for
 - `src/mcp` — tool schemas and dispatcher, the Tauri event bridge, and the MCP connection settings store.
 - `src/ui` — React panels, catalog, inspector, status bar and overlays.
 - `src-tauri` — Tauri 2 shell, native file dialogs, file read/write commands, the AI provider proxy, and the axum MCP/HTTP server (`src/mcp.rs`).
-- `.agents/skills/drive-civitas-studio` — agent skill in the generic Agent Skills layout: `SKILL.md`, 58-tool API reference, workflow recipes and the `civitas.mjs` CLI.
+- `.agents/skills/drive-civitas-studio` — agent skill in the generic Agent Skills layout: `SKILL.md`, 67-tool API reference, workflow recipes and the `civitas.mjs` CLI.
 - `scripts/install-skill.mjs` — copies the bundled skill to `~/.agents/skills` (`npm run skill:install`).
-- `AGENTS.md` — handoff instructions for AI agents receiving this repository (run the app, connect MCP, import the skill, verify 58 tools).
+- `AGENTS.md` — handoff instructions for AI agents receiving this repository (run the app, connect MCP, import the skill, verify 67 tools).
