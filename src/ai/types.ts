@@ -47,7 +47,7 @@ export type AiAction =
       width?: number
       depth?: number
     }
-  | { type: 'place_model'; modelId: string; x?: number; z?: number; rot?: number; scale?: number }
+  | { type: 'place_model'; modelId: string; x?: number; z?: number; rot?: number; scale?: number; scaleY?: number; offsetY?: number }
   | {
       type: 'add_wall'
       id?: string

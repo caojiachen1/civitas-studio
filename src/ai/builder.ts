@@ -31,6 +31,7 @@ export class SceneBuilder {
   newEntities: Entity[] = []
   footprints: Map<string, [number, number]>
   warnings: string[] = []
+  objectShape: Pick<ObjectEntity, 'scaleY' | 'offsetY'> = {}
 
   constructor(doc: EditorDocument, levelId: string) {
     this.doc = doc
@@ -150,6 +151,8 @@ export class SceneBuilder {
       this.warnings.push(`找不到模型 ${modelId}`)
       return null
     }
+    const offsetY = this.objectShape.offsetY ?? model.mountHeight
+    const scaleY = this.objectShape.scaleY
     const check = checkObjectPlacement(
       model,
       x,
@@ -159,7 +162,7 @@ export class SceneBuilder {
       this.levelId,
       this.entities,
       this.footprints,
-      undefined, {offsetY:model.mountHeight ?? 0}, undefined, this.doc.levels,
+      undefined, { offsetY, scaleY }, undefined, this.doc.levels,
     )
     if (!check.valid) return null
     return this.addRaw<ObjectEntity>({
@@ -167,7 +170,8 @@ export class SceneBuilder {
       kind: 'object',
       levelId: this.levelId,
       modelId,
-      offsetY:model.mountHeight,
+      offsetY,
+      scaleY: scaleY === 1 ? undefined : scaleY,
       x,
       z,
       rot,

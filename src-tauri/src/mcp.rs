@@ -1,6 +1,6 @@
 use axum::{
-    extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode},
+    extract::{rejection::JsonRejection, Path, Request, State},
+    http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -152,6 +152,7 @@ pub async fn mcp_start(
         .route("/api", get(handle_discovery))
         .route("/api/tools/{tool}", post(handle_rest_tool))
         .layer(from_fn_with_state(state.clone(), guard_local_request))
+        .layer(axum::middleware::map_response(json_charset))
         .with_state(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<oneshot::Sender<()>>();
     *server = Some(shutdown_tx);
@@ -217,6 +218,16 @@ async fn guard_local_request(
         return unauthorized();
     }
     next.run(request).await
+}
+
+// Windows PowerShell 5.1 assumes a legacy encoding without an explicit charset.
+async fn json_charset(mut response: Response) -> Response {
+    if let Some(content_type) = response.headers_mut().get_mut(CONTENT_TYPE) {
+        if content_type == "application/json" {
+            *content_type = HeaderValue::from_static("application/json; charset=utf-8");
+        }
+    }
+    response
 }
 
 fn is_authorized(headers: &HeaderMap, token: &str) -> bool {
@@ -317,7 +328,11 @@ async fn call_tool(state: &ServerState, name: &str, args: Value) -> Result<Value
         tool: name.to_string(),
         ok,
         duration_ms,
-        error: result.as_ref().err().cloned(),
+        error: match &result {
+            Err(message) => Some(message.clone()),
+            Ok(value) if !ok => value["error"].as_str().map(str::to_owned),
+            _ => None,
+        },
     });
     result
 }
@@ -354,7 +369,8 @@ fn tool_content(value: &Value) -> (Vec<Value>, Value) {
             if let Some(object) = image.as_object_mut() {
                 if let Some(data) = object.remove("data") {
                     if let Some(text) = data.as_str() {
-                        object.insert("bytes".to_string(), json!(text.len() * 3 / 4));
+                        let bytes = text.trim_end_matches('=').len() * 6 / 8;
+                        object.insert("bytes".to_string(), json!(bytes));
                     }
                 }
             }
@@ -365,7 +381,31 @@ fn tool_content(value: &Value) -> (Vec<Value>, Value) {
     (content, structured)
 }
 
-async fn handle_mcp(State(state): State<Arc<ServerState>>, Json(payload): Json<Value>) -> Response {
+async fn handle_mcp(
+    State(state): State<Arc<ServerState>>,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let payload = match payload {
+        Ok(Json(value)) => value,
+        Err(error) => {
+            return (
+                error.status(),
+                Json(rpc_error(
+                    Value::Null,
+                    -32700,
+                    "Expected UTF-8 application/json",
+                )),
+            )
+                .into_response()
+        }
+    };
+    if payload["jsonrpc"] != "2.0" || !payload["method"].is_string() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(rpc_error(Value::Null, -32600, "Invalid JSON-RPC request")),
+        )
+            .into_response();
+    }
     let id = payload.get("id").cloned();
     let method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("");
     if method.starts_with("notifications/") {
@@ -413,6 +453,14 @@ async fn handle_mcp(State(state): State<Arc<ServerState>>, Json(payload): Json<V
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
+                if !args.is_object() {
+                    return Json(rpc_error(
+                        id,
+                        -32602,
+                        "params.arguments must be a JSON object",
+                    ))
+                    .into_response();
+                }
                 match call_tool(&state, &name, args).await {
                     Ok(value) => {
                         let is_error = value
@@ -467,8 +515,19 @@ async fn handle_discovery(State(state): State<Arc<ServerState>>) -> Response {
 async fn handle_rest_tool(
     State(state): State<Arc<ServerState>>,
     Path(tool): Path<String>,
-    Json(args): Json<Value>,
+    payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let args = match payload {
+        Ok(Json(value)) if value.is_object() => value,
+        Ok(_) => return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "Expected a JSON object. Use {} for no arguments."})),
+        ).into_response(),
+        Err(error) => return (
+            error.status(),
+            Json(json!({"ok": false, "error": format!("Send a UTF-8 application/json body. {}", error.body_text())})),
+        ).into_response(),
+    };
     match call_tool(&state, &tool, args).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => (
@@ -476,5 +535,27 @@ async fn handle_rest_tool(
             Json(json!({ "ok": false, "error": error })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_blocks_keep_exact_sizes_and_omit_base64_from_metadata() {
+        let images = ["YQ==", "YWI=", "YWJj"].map(|data| json!({"data":data, "mime":"image/png"}));
+        let (content, structured) = tool_content(&json!({"data":{"images":images}}));
+        for (index, image) in images.iter().enumerate() {
+            assert_eq!(content[index]["data"], image["data"]);
+            assert_eq!(content[index]["mimeType"], "image/png");
+            let meta = &structured["data"]["images"][index];
+            assert_eq!(meta["bytes"], index + 1);
+            assert!(meta.get("data").is_none());
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(content[3]["text"].as_str().unwrap()).unwrap(),
+            structured
+        );
     }
 }

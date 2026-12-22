@@ -11,6 +11,44 @@ If `status` fails: start `Civitas Studio.exe` (or `npm run tauri:dev`), open the
 
 ---
 
+## Windows PowerShell 5.1
+
+The inline JSON examples in Bash blocks use shell quoting that Windows PowerShell can strip. From this skill directory, set UTF-8 for the current shell and pipe JSON to `-`. To use a UTF-8 file instead, run `node scripts/civitas.mjs call get_scene "@request.json"`. Use `batch plan.json` or `batch -` for action lists. Pin `$env:CIVITAS_URL` to your instance before discovery if multiple apps are open.
+
+```powershell
+$cli = 'scripts/civitas.mjs'
+[Console]::OutputEncoding = $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$base = (node $cli status | ConvertFrom-Json).base
+node $cli tools draw_path
+'{"includeEntities":true,"kind":"opening"}' | node $cli call get_scene - --brief
+'{"eye":[12,6,17],"target":[0,1,0]}' | node $cli shot - --clean --png --out shots
+```
+
+For direct REST calls on an app without a token, use the discovered `$base` above. Explicit UTF-8 bytes preserve Chinese text in project names and paths. On a token-protected app, add `-Headers @{Authorization="Bearer $env:CIVITAS_TOKEN"}` to the request and keep the token private.
+
+```powershell
+function Invoke-CivitasTool([string] $Tool, [hashtable] $Arguments) {
+    $json = ConvertTo-Json -InputObject $Arguments -Compress -Depth 30
+    $body = [Text.Encoding]::UTF8.GetBytes($json)
+    $result = Invoke-RestMethod -Uri "$base/api/tools/$Tool" -Method Post `
+        -ContentType 'application/json; charset=utf-8' -Body $body
+    if (-not $result.ok) { throw $result.error }
+    return $result
+}
+
+$scene = Invoke-CivitasTool 'get_scene' @{includeEntities=$true; kind='wall'}
+$scene.scene.projectName
+$scene.data.entities | Select-Object id, a, b
+$shot = Invoke-CivitasTool 'get_screenshot' @{format='png'; clean=$true; maxSize=720}
+$image = $shot.data.images[0]
+if ($image.mime -ne 'image/png' -or -not $image.data) { throw 'Expected PNG data' }
+$file = Join-Path $env:TEMP ("Civitas-" + [guid]::NewGuid() + ".png")
+[IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($image.data))
+Get-Item -LiteralPath $file | Select-Object FullName, Length
+```
+
+For a user-requested save, choose a new absolute filename. For example, after inspecting the live scene, run `$path = Join-Path $env:TEMP ("一楼别墅-" + [guid]::NewGuid() + ".civitas")` and then `Invoke-CivitasTool 'save_project' @{path=$path}`. Saving changes the editor's current file path.
+
 ## 1. Build a custom two-room house atomically
 
 Use `apply_actions` so the entire shell is one undo step. Give walls stable ids so doors/windows in the same plan can reference them.
@@ -264,6 +302,9 @@ Check actual PNG dimensions and edges, especially glass and plants. Compare `dat
 
 | Symptom | Cause / fix |
 | --- | --- |
+| JSON parse error, HTTP 400, or garbled Chinese | Use the [PowerShell examples](#windows-powershell-51). Check the active desktop build and JSON charset. |
+| Unknown tool `find` | Use CLI `find --kind wall` or call `get_scene` with `{"includeEntities":true,"kind":"wall"}`. |
+| Hedge looks like wood | Check `tools draw_path` for `style`. Use an updated build and verify with `get_entity`. |
 | `Cannot reach ... 127.0.0.1:8971-8994` | App not running, or MCP service stopped. Start the desktop app, open the plug panel, start MCP. |
 | `Unauthorized` / 401 | Set `CIVITAS_TOKEN` to the token from the MCP panel. |
 | Request times out | Allow up to 1800 s for Cycles or 120 s for ordinary calls. Try a lower sample count or smaller batch. |
@@ -295,4 +336,4 @@ Roads on one level are analysed when path geometry changes. Approach meshes end 
 
 In a disposable test project, place a road ending near the centreline of an existing curved road and verify a T junction appears in the placement preview. Drag the endpoint through the existing road and check the T becomes a four-way junction before release. Release, undo, redo, cancel a second drag with Escape, then remove the branch and undo. Check neighbouring road geometry on every step. Preview mode omits trees and drains to keep pointer movement responsive and restores them at release.
 
-Use `get_scene.render` to read the actual `gpu`, `fps`, `drawCalls`, `triangles`, `pixelRatio` and `msaaSamples`. On Windows, a newly launched desktop WebView2 requests the high-performance GPU. Confirm its renderer string before attributing a benchmark to a discrete card. Do not compare differently sized viewports or substitute repeated-villa results for a mixed skyline. During motion, repeated distant shells share an instanced draw. All nine styles keep multisampling, FXAA and bounded detail sharpening active. Selection, idle refinement and exports restore complete geometry.
+Use `get_scene` → `data.render` to read the actual `gpu`, `fps`, `drawCalls`, `triangles`, `pixelRatio` and `msaaSamples`. On Windows, a newly launched desktop WebView2 requests the high-performance GPU. Confirm its renderer string before attributing a benchmark to a discrete card. Do not compare differently sized viewports or substitute repeated-villa results for a mixed skyline. During motion, repeated distant shells share an instanced draw. All nine styles keep multisampling, FXAA and bounded detail sharpening active. Selection, idle refinement and exports restore complete geometry.

@@ -26,9 +26,22 @@ node scripts/civitas.mjs status
 The CLI auto-scans ports 8971-8994. If it reports `Cannot reach`, start `Civitas Studio.exe` (or `npm run tauri:dev`) and start MCP from the plug icon panel.
 If a bearer token is configured, use `CIVITAS_TOKEN` privately. Never print or transmit it elsewhere. With multiple instances, pin `CIVITAS_URL=http://127.0.0.1:PORT` to the intended app before making changes. Run `node scripts/civitas.mjs tools` for the tool list. Older builds can have the same 58 tools but lack the extended screenshot schema. Check `cameras` first.
 
+### Windows PowerShell 5.1
+
+Use UTF-8 stdin for JSON examples in this skill. PowerShell can strip the quotes from JSON passed as a native command argument.
+
+```powershell
+[Console]::OutputEncoding = $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+node scripts/civitas.mjs tools get_scene
+'{"includeEntities":true,"kind":"opening"}' | node scripts/civitas.mjs call get_scene -
+'{"eye":[2,1.7,1],"target":[6,1.5,4]}' | node scripts/civitas.mjs shot - --clean --out shots
+```
+
+Use `-` for stdin with `call`, `batch`, `shot`, `styles` and `render`. File inputs use `"@request.json"` or `batch request.json`. See [direct PowerShell REST calls](references/workflows.md#windows-powershell-51) for Chinese paths and decoding images.
+
 ## Golden workflow
 
-1. **Read first** — `get_scene`, `find`, `list_models`, `get_entity`. Never guess ids.
+1. **Read first** — use `get_scene`, `list_models` and `get_entity`. The CLI shortcut `find --kind wall` calls `get_scene` with `{"includeEntities":true,"kind":"wall"}`. Never guess ids. Use `tools <name>` to see the live schema.
 2. **Choose the highest-level tool** — `build_villa`, `build_room`, `generate_city`, `place_building`, `furnish_building`, `landscape_building` before hand-drawing geometry.
 3. **Batch custom work** — put walls/openings/slabs in one `apply_actions` call for a single undo step.
 4. **See the result** — `capture_views` (ring or named views) or `get_screenshot` with `eye`/`target`.
@@ -50,7 +63,7 @@ node scripts/civitas.mjs views --ring 6 --max 900 --out shots/bedroom
   - target by entity `id` or point `x/y/z`
   - `distance`, `maxSize`, `clean` (hides selection/gizmos)
 - `get_screenshot` supports explicit `eye` + `target` + `fov` for arbitrary placements, including eye-level interior shots.
-- Images arrive as MCP `image` content blocks; REST returns base64 in `data.images[]`. Never print base64 — save files:
+- Images arrive as MCP `image` content blocks; REST returns base64 in `data.images[i].data` and the file type in `data.images[i].mime`. Never print base64 — save files:
 
 ```bash
 node scripts/civitas.mjs views --id building_xxx --ring 8 --max 900 --out shots/building
@@ -100,7 +113,7 @@ node scripts/civitas.mjs call set_plan_options '{"autoRoof":true,"autoSlab":fals
 node scripts/civitas.mjs call complete_rooms '{}'
 ```
 
-Limits: 24 actions per plan, ~600 created entities, whole plan rolls back on any failure. `clear_level` requires `allowDestructive:true`.
+Plans accept 1–24 actions and up to 600 created entities. Unsupported actions reject the full plan. A geometry failure rolls back the edits. For `clear_level` inside a batch, set `allowDestructive:true` on the plan after confirmation. The standalone tool requires `confirm:true`.
 
 ## Stairs and floor openings
 
@@ -150,7 +163,7 @@ Old projects retain their stored placement, scales, walls and holes. Rebuilt cat
 
 ## Critical rules
 
-- Read ids from `get_scene`/`find`/`get_entity`; do not invent them.
+- Read ids from `get_scene`, `get_entity` or the CLI command `find`.
 - `add_opening` cannot reference a wall created earlier unless that `add_wall` had an explicit `id`.
 - `enter_building` switches the document to interior levels. Call `exit_building` before city/building-wide operations; `generate_city`/`place_building` fail inside a session.
 - `update_entity` validates geometry. If it errors, adjust coordinates instead of forcing via multiple edits.
@@ -188,6 +201,6 @@ Roads on one level form a network. Junctions trim the approach meshes and join t
 
 During motion, architectural and graphite views keep FXAA and MSAA active. Adaptive quality reduces distant building geometry, shadow refresh frequency and linework detail before it reduces anti-aliasing. Cached building silhouette proxies are used only for distant unselected buildings while moving. Captures, selected buildings and idle refinement restore full geometry.
 
-For performance QA, inspect `get_scene.render` for the actual GPU renderer, FPS, draw calls, triangles, pixel ratio and MSAA samples. The Windows desktop requests the high-performance GPU at WebView2 startup. Confirm the returned GPU name. Distant repeated shells use instanced geometry during motion. Repeated opaque catalog components use complete-geometry GPU instances in uncut 3D views. Transparent parts retain individual sorting, and selected objects and captures use the original meshes. All nine viewport styles run MSAA and FXAA with bounded sharpening. Record viewport dimensions and scene composition with benchmarks.
+For performance QA, inspect `get_scene` → `data.render` for the actual GPU renderer, FPS, draw calls, triangles, pixel ratio and MSAA samples. The Windows desktop requests the high-performance GPU at WebView2 startup. Confirm the returned GPU name. Distant repeated shells use instanced geometry during motion. Repeated opaque catalog components use complete-geometry GPU instances in uncut 3D views. Transparent parts retain individual sorting, and selected objects and captures use the original meshes. All nine viewport styles run MSAA and FXAA with bounded sharpening. Record viewport dimensions and scene composition with benchmarks.
 
 For deeper API semantics read `references/api.md`; for step-by-step modeling sessions read `references/workflows.md`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,12 +70,12 @@ if (dryRun) {
   process.exit(0)
 }
 
-mkdirSync(targetRoot, { recursive: true })
-if (existsSync(target)) {
-  console.log('Replacing the existing skill copy.')
-  rmSync(target, { recursive: true, force: true })
+// CLI users often save screenshots and project files beside the skill.
+// Only update the distributed files, leaving local outputs intact.
+mkdirSync(target, { recursive: true })
+for (const file of ['SKILL.md', 'references/api.md', 'references/workflows.md', 'scripts/civitas.mjs']) {
+  cpSync(join(source, file), join(target, file))
 }
-cpSync(source, target, { recursive: true })
 
 const skillFile = join(target, 'SKILL.md')
 const text = readFileSync(skillFile, 'utf8').replace(/\r\n/g, '\n')

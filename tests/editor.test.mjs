@@ -453,6 +453,10 @@ test('multi-floor cutting skips absent slabs and rejects partial overlap without
   assert.deepEqual(get().doc.entities.s.holes, [hole])
   assert.deepEqual(cut(-2, 1).levels, [above])
   assert.equal(get().doc.entities.s.holes.length, 2)
+  const revision = get().revision
+  assert.deepEqual(cut(-2, 1), { holes: 0, slabs: [], levels: [] })
+  assert.equal(get().revision, revision)
+  assert.ok(cut(80, 80).error)
   get().undo()
   assert.equal(get().doc.entities.s.holes.length, 1)
 })
@@ -1423,6 +1427,91 @@ test('Cycles validates light, sample and resolution controls and exports an alph
   ]).buffer
   assert.deepEqual(pngSize(png), { width: 160, height: 90 })
   assert.throws(()=>pngSize(png.slice(0,16)))
+})
+
+test('MCP rejects invalid input before applying defaults or a partial plan', async () => {
+  get().newProject()
+  const original = get()
+  const valid = {type:'add_wall', a:[0,0], b:[5,0]}
+  const path = {type:'draw_path', pathType:'fence', points:[[0,2],[5,2]], style:'hedge'}
+  for (const [name, args] of [
+    ['build_villa', []], ['add_slab', {}], ['add_wall', {...valid, levelId:'missing'}],
+    ['set_active_level', {index:9}], ['delete_level', {index:0.5}], ['update_level', {index:99,name:'wrong'}],
+    ['set_settings', {showGrid:'false'}], ['capture_views', {views:['typo']}],
+    ['draw_path', {...path, points:[[0,1]]}], ['draw_path', {...path, points:[[0,null],[5,1]]}],
+    ['draw_path', {...path, style:'gravel'}], ['draw_path', {...path, closed:true}],
+    ['apply_actions', {actions:Array(25).fill({type:'add_level'})}],
+    ...[{type:'unknown'}, {type:'add_wall'}, {type:'place_model',modelId:'missing'},
+        {type:'add_slab',x:1,z:1,holes:[{x:1,z:1}]}, {...path,points:[]},
+        {type:'add_opening',wallId:'missing',openingType:'door'}, {type:'clear_level'}]
+      .map(action => ['apply_actions',{actions:[valid,action]}]),
+  ]) {
+    const response = await runMcpTool(name, args)
+    assert.equal(response.ok, false, name + JSON.stringify(args))
+    assert.ok(response.error)
+    assert.equal(get().doc, original.doc)
+    assert.equal(get().past, original.past)
+    assert.equal(get().dirty, original.dirty)
+  }
+})
+
+test('MCP paths, hosted openings and batch transforms survive readback and one undo', async () => {
+  get().newProject()
+  const path = await runMcpTool('draw_path', {pathType:'fence',points:[[0,10],[8,10]],style:'hedge'})
+  assert.equal(path.ok, true, path.error)
+  const fence = get().doc.entities[path.focusIds[0]]
+  assert.equal(fence.style, 'hedge')
+  assert.equal((await runMcpTool('update_entity',{id:fence.id,points:[[0,0]]})).ok, false)
+  const result = await runMcpTool('apply_actions', {actions:[
+    {type:'add_wall',id:'north',a:[0,0],b:[8,0]},
+    {type:'add_opening',wallId:'north',openingType:'door',offset:2},
+    {type:'add_opening',wallId:'north',openingType:'window',offset:6,sill:0.9},
+    {type:'add_slab',x:10,z:2,rotDeg:90},
+    {type:'place_model',modelId:'stair-u-storey',x:22,z:22,scaleY:1.1,offsetY:0.25},
+    {type:'draw_path',pathType:'footpath',points:[[0,16],[8,16]],style:'gravel'},
+  ]})
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.created, 6)
+  const {data} = await runMcpTool('get_scene',{includeEntities:true,kind:'opening',levelId,entityLimit:1,entityOffset:1})
+  assert.equal(data.entityTotal,2)
+  assert.equal(data.entityOffset,1)
+  assert.equal(data.entities.length,1)
+  const [opening] = data.entities
+  assert.equal(opening.offset,6)
+  assert.equal(opening.levelId,levelId)
+  assert.equal(opening.wallId,'north')
+  assert.equal(opening.sill,0.9)
+  assert.deepEqual((await runMcpTool('get_entity',{id:'north'})).data.entity.openings[1],opening)
+  const entities = (await runMcpTool('get_scene',{includeEntities:true})).data.entities
+  near(entities.find(e=>e.kind==='slab').rot,Math.PI/2)
+  const stair = entities.find(e=>e.modelId==='stair-u-storey')
+  near(stair.scaleY,1.1)
+  near(stair.offsetY,0.25)
+  assert.deepEqual(entities.filter(e=>e.kind==='path').map(e=>e.style),['hedge','gravel'])
+  get().undo()
+  assert.deepEqual(Object.keys(get().doc.entities),[fence.id])
+})
+
+test('capture_views reports the current camera independently of the requested focus', async () => {
+  const previous = globalThis.window
+  const eye = [12,4,5], target = [6,1,2]
+  globalThis.window = { requestAnimationFrame: callback => callback() }
+  setEditorScene({capture: options => ({
+    eye:options.eye ?? eye, target:options.target ?? target, width:320, height:200,
+    mime:'image/jpeg', base64:'YQ==',
+  })})
+  try {
+    const result = await runMcpTool('capture_views',{views:['current','south'],x:50,y:3,z:20})
+    assert.equal(result.ok,true,result.error)
+    const [current, south] = result.data.images
+    assert.deepEqual(current.eye,eye)
+    assert.deepEqual(current.target,target)
+    assert.deepEqual(south.target,[50,3,20])
+  } finally {
+    setEditorScene(null)
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  }
 })
 
 test('active level camera discovery and section height updates are independent of entity filters', async () => {

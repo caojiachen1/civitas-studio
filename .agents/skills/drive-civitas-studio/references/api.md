@@ -3,7 +3,9 @@
 All calls are REST: `POST http://127.0.0.1:8971/api/tools/<name>` with a JSON object body.
 MCP clients use `POST /mcp` JSON-RPC (`tools/list`, `tools/call`).
 
-Every result has:
+Send a UTF-8 JSON object, using `{}` for a tool without arguments. Use `node scripts/civitas.mjs tools <name>` to inspect a tool's current input schema. The editor checks required fields, types, enum values, declared ranges and array sizes before dispatch. Malformed HTTP bodies may return 4xx without a scene. Check `ok` even on HTTP 200. In MCP check `result.isError` and read `result.structuredContent` or the JSON-RPC error.
+
+Typical editor result, with optional `summary`, `data` and `error` fields. Plan-based tools such as `build_villa` and `apply_actions` return `created`, `focusIds` and `warnings` at the top level. Counts omit kinds with no entities.
 
 ```jsonc
 {
@@ -37,10 +39,12 @@ Coordinate range is roughly -280..280 for props and -400..400 for buildings.
 ## Read
 
 ### `get_scene`
-`{ includeEntities?: boolean, includeCirculation?: boolean, entityLimit?: 1..1000, levelId?, kind?, modelId? }`
+`{ includeEntities?: boolean, includeCirculation?: boolean, entityLimit?: 1..1000, entityOffset?: integer >= 0, levelId?, kind?, modelId? }`
 Returns scene context (levels, counts, detected rooms, camera target), `perf`, `render`, live `view`, `cameraEye`, selection and optional entity list. `scene.selectedId` is the primary selection and `scene.selectedIds` contains the complete desktop multi-selection. `levelId`/`kind`/`modelId` filter the entity list (openings follow their wall's level).
 Read `data.interiorViews[]` for `{id,label,modelId}` camera presets on the active level. Each id is a placed entity. This list is independent of entity filters. `data.entityTotal` counts matches before truncation.
-Entity entries include id, kind, levelId, geometry fields and model name. Slabs include `holeCount`.
+Use `includeEntities:true` and start with `entityOffset:0`. Add the length of `data.entities` to `data.entityOffset` for the next page until you reach `data.entityTotal`. Filters apply before pagination. Keep the document unchanged between requests. The CLI shortcut `find` scans these pages and displays up to `--limit` matches (default 200). There is no REST or MCP tool named `find`.
+
+Wall summaries include `a` and `b`. Openings include `type`, `wallId`, the host's `levelId`, `offset` from wall point A and `sill`. Query `get_entity` on the wall for all its openings. Paths include `style` and `points`. Slabs include `holeCount`.
 
 `includeCirculation:true` adds an opt-in `data.circulation` geometry audit for catalog stairs and building interiors. Reports include actual rise and target rise, riser, going, clear width, sampled support, wall and model collision, overhead clearance, issues, warnings and failure positions. A null `minimumHeadroom` means the upward probe found no nearby obstruction. This is sampled geometric QA with a 2 m target, without building-code certification. `render.instancedObjects` and `objectBatches` report complete-geometry catalog batches in the last viewport frame.
 
@@ -83,7 +87,7 @@ Moves the live orbit camera. `eye` is converted to orbit coordinates. `top:true`
 
 ### `get_screenshot`
 
-Returns `data.renderer` and `data.images[]` with `{label,mime,width,height,data(base64),eye,target}`. MCP converts the images to native content blocks. REST includes base64. The CLI saves the files and reports actual sizes.
+Returns `data.renderer` and `data.images[]` with `{label,mime,width,height,data,eye,target}`. For REST, decode `data.images[i].data` as base64 and check `data.images[i].mime`. For MCP, read native `image` blocks from `result.content`. The corresponding metadata in `result.structuredContent.data.images[i]` contains `bytes` in place of the image data. The CLI commands `shot`, `views`, `styles` and `render` save files and report actual sizes.
 
 Choose one temporary pose or omit for the current camera. The editor restores the camera immediately after taking the snapshot.
 
@@ -119,7 +123,7 @@ Multi-angle visual inspection.
 }
 ```
 Returns `data.focus { center, radius, source }` and `data.images[]` (same shape as get_screenshot, each labelled).
-If no camera options are given, defaults to `current` + `overview`. If a target is given, defaults frame that target.
+If no camera options are given, defaults to `current` + `overview`. The `current` image always reports the live camera pose. The other views frame the specified target.
 Directions are camera positions around the target: north = -Z side, east = +X side, south = +Z, west = -X.
 
 ---
@@ -152,7 +156,7 @@ Rectangular slab/deck. Slab styles: `wood`, `oak`, `concrete`, `tile`, `stone`, 
 
 ### `cut_floor_opening`
 `{ objectId?, x?, z?, width?, depth?, rot?, levelId?, fromLevelId?, allAbove? }`
-Cut a real rectangular opening in the slab above the active level (or `fromLevelId`), or in every level above when `allAbove:true` (elevator shafts). Prefer `objectId` for a stair/escalator/elevator: it derives the exact model footprint, position, rotation and source level, so the opening hugs the model with no extra gap. Manual `x/z/width/depth` must match the footprint exactly. `levelId` targets one exact level. Returns affected slab and level ids. Each hole must fit inside a single slab.
+Cut a real rectangular opening in the slab above the active level (or `fromLevelId`), or in every level above when `allAbove:true` (elevator shafts). Prefer `objectId` for a stair/escalator/elevator: it derives the exact model footprint, position, rotation and source level, so the opening hugs the model with no extra gap. Manual `x/z/width/depth` must match the footprint exactly. `levelId` targets one exact level. Returns affected slab and level ids. If a matching opening already covers the requested area, the call can succeed with `holes:0` and no history change. Each hole must fit inside a single slab.
 
 ### `furnish_room`
 `{ roomType?, centerX?, centerZ? }`
@@ -163,8 +167,8 @@ Furnish an existing closed room (selected room or nearest to camera).
 Place a catalog or imported custom model. `offsetY` is in metres relative to the level. Supply both coordinates for an elevated object. `scaleY` stretches height only (e.g. stair/elevator models to the storey height) without changing footprint. Omit x/z to let the app find a legal spot (indoor items go to a room, vehicles to roads, boats to water).
 
 ### `draw_path`
-`{ pathType:"road"|"river"|"bridge"|"footpath"|"fence", points?:[[x,z],...], width?, closed?, sidewalk?, lanes?:2|4, bridgeHeight?, railings?, length?, curve?, centerX?, centerZ? }`
-Catmull-Rom curved path. Omit points to auto-generate; a bridge without points crosses the nearest river. A closed river becomes a pond. Footpath styles: `stone`, `gravel`; fence styles: `wood`, `metal`, `hedge`, `stone`.
+`{ pathType:"road"|"river"|"bridge"|"footpath"|"fence", points?:[[x,z],...], style?, width?, closed?, sidewalk?, lanes?:2|4, bridgeHeight?, railings?, length?, curve?, centerX?, centerZ? }`
+Catmull-Rom curved path. Supply 2–24 finite coordinate pairs, at least three for a closed path. Omit points to auto-generate; a bridge without points crosses the nearest river. A closed river becomes a pond. Use `"style":"hedge"` for a hedge fence. Other fence styles are `wood`, `metal` and `stone`. Footpaths support `stone` and `gravel`, roads support `urban` and `stone`. Bridges use `urban` and rivers use `river`.
 
 ### `add_pond`
 `{ centerX?, centerZ?, radius?:3..32 }`
@@ -196,7 +200,7 @@ Convenience edits for the selection. For full Inspector-level control use `updat
 - building: `x`, `z`, `rot`/`rotDeg`, `name`, `levelId`
 
 ### `duplicate_selected`
-`{}` — duplicate the selection and select the copy.
+`{}` — duplicate the selection and select the copy. As in the editor, duplicating an opening copies its host wall with all its openings.
 
 ### `delete_selected`
 `{}` — delete the selection, undoable.
@@ -283,7 +287,7 @@ Atomic plan, one history step, max 24 actions, max ~600 created entities. Action
 Rules:
 - `undo`/`redo` must be alone.
 - `clear_level` requires `allowDestructive:true`.
-- On any action failure the whole plan rolls back and returns `ok:false`.
+- Submit 1–24 supported actions. An invalid or unknown action rejects the entire batch with `ok:false`. A geometry failure rolls back the edits. The batch `place_model` action accepts built-in models. Use the standalone tool for imported models.
 - `add_wall` accepts stable `id`; later `add_opening` actions can reference it in the same plan.
 - Result includes `created` and `focusIds`.
 
@@ -334,7 +338,7 @@ Imports GLB/glTF/OBJ/STL from an absolute path, registers a custom asset, option
 
 - MCP HTTP timeout: 120 s per call, 1800 s for Cycles.
 - `apply_actions`: 24 actions, ~600 created entities per plan.
-- `get_scene` entity list: max 1000 (default 300).
+- `get_scene` returns up to 1000 entities per page (default 300). Use `entityOffset` for subsequent pages.
 - Viewport `maxSize` is capped at 2560 (`capture_views` defaults to 1024). Cycles supports 3840, with a 384 MiB scene snapshot limit.
 - Imported models are stored inside the project document, so large GLBs inflate `.civitas` files.
 - The server binds 127.0.0.1 only. If the port is busy, startup tries 8971..8994; the MCP panel shows the actual port.

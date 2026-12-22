@@ -295,7 +295,7 @@ function applyAction(action: AiAction): Outcome {
     }
     case 'set_active_level': {
       const doc = useEditor.getState().doc
-      const index = Math.min(doc.levels.length - 1, Math.max(0, Math.round(action.index ?? 0)))
+      const index = action.index ?? 0
       const level = doc.levels[index]
       if (!level) throw new Error('楼层编号无效。')
       useEditor.getState().setActiveLevel(level.id)
@@ -727,6 +727,7 @@ function placeModel(action: Extract<AiAction, { type: 'place_model' }>): Outcome
   const model = getModel(action.modelId)
   if (!model) throw new Error(`组件库中不存在模型 ${action.modelId}。`)
   const builder = new SceneBuilder(doc, doc.activeLevelId)
+  builder.objectShape = { scaleY: action.scaleY, offsetY: action.offsetY }
   const scale = num(action.scale, 1, 0.2, 8)
   let rot = typeof action.rot === 'number' ? action.rot : 0
   let placedAt: Vec2 | null = null

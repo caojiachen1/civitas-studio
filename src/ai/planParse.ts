@@ -77,7 +77,7 @@ function point(value: unknown): Vec2 | undefined {
   return [Math.min(280, Math.max(-280, x)), Math.min(280, Math.max(-280, z))]
 }
 
-function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
+export function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
   if (!raw || typeof raw !== 'object') return null
   const input = raw as Record<string, unknown>
   const type = typeof input.type === 'string' ? input.type : ''
@@ -130,6 +130,8 @@ function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
         z: optionalNumber(input.z, -270, 270),
         rot: optionalNumber(input.rot, -Math.PI * 20, Math.PI * 20),
         scale: optionalNumber(input.scale, 0.2, 8),
+        scaleY: optionalNumber(input.scaleY, 0.2, 6),
+        offsetY: optionalNumber(input.offsetY, -500, 500),
       }
     }
     case 'add_wall': {
@@ -185,7 +187,9 @@ function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
         z,
         width: optionalNumber(input.width, 0.3, 200),
         depth: optionalNumber(input.depth, 0.3, 200),
-        rot: optionalNumber(input.rot, -Math.PI * 20, Math.PI * 20),
+        rot: input.rotDeg === undefined
+          ? optionalNumber(input.rot, -Math.PI * 20, Math.PI * 20)
+          : number(input.rotDeg, 0, -3600, 3600) * Math.PI / 180,
         thickness: optionalNumber(input.thickness, 0.04, 1),
         style: slabStyles.includes(String(input.style)) ? (input.style as SlabStyle) : undefined,
         levelId: typeof input.levelId === 'string' ? input.levelId : undefined,
@@ -243,7 +247,7 @@ function normalizeAction(raw: unknown, warnings: string[]): AiAction | null {
     case 'add_level':
       return { type, inheritSlabs: optionalBool(input.inheritSlabs) }
     case 'set_active_level': {
-      const index = optionalNumber(input.index, 0, 20)
+      const index = optionalNumber(input.index, 0, Number.MAX_SAFE_INTEGER)
       return { type, index: index === undefined ? undefined : Math.max(0, Math.round(index)) }
     }
     case 'modify_selected':

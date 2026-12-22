@@ -1,3 +1,4 @@
+import { validateArgument, type ArgumentSchema } from './arguments'
 import { objectSize } from '../editor/objectSize'
 import { auditDocumentStairs, stairOpening } from '../editor/circulation'
 import { canLinkStair, openingStatus } from '../editor/stairOpenings'
@@ -27,10 +28,10 @@ import {
 } from '../editor/fileIO'
 import { CATALOG_MODELS, MODEL_MAP, getModel, getModelFootprints } from '../models/registry'
 import { loadCustomAsset } from '../models/custom'
-import { buildSceneContext, modelName } from '../ai/context'
-import { executePlan, planHasDestructive, planShouldFocus } from '../ai/executor'
+import { buildSceneContext } from '../ai/context'
+import { executePlan, planShouldFocus } from '../ai/executor'
 import { resolveColor } from '../editor/colors'
-import { parsePlanContent } from '../ai/planParse'
+import { normalizeAction } from '../ai/planParse'
 import type { AiAction, AiActionPlan, AiExecutionResult, AiRoomType } from '../ai/types'
 import { ROOM_TYPE_LABELS } from '../ai/types'
 import { completeLevelRooms, roomCompletionSummary } from '../editor/plan'
@@ -66,7 +67,7 @@ export interface McpToolSpec {
   name: string
   title: string
   description: string
-  inputSchema: Record<string, unknown>
+  inputSchema: ArgumentSchema
 }
 
 type Args = Record<string, unknown>
@@ -111,7 +112,7 @@ function selectedPayload() {
     ...entity,
     displayName:
       entity.kind === 'object'
-        ? modelName(entity.modelId)
+          ? objectModel(entity.modelId)?.name ?? entity.modelId
         : entity.kind === 'wall'
           ? '墙体'
           : entity.kind === 'path'
@@ -160,7 +161,7 @@ function executeForMcp(
 ): AiExecutionResult & { scene?: ReturnType<typeof sceneSummary> } {
   const plan: AiActionPlan = { reply, actions, mode: 'local' }
   const result = executePlan(plan, { allowDestructive })
-  if (result.ok && planShouldFocus(plan) && result.focusIds.length > 0) {
+  if (result.ok && planShouldFocus(plan) && result.focusIds.length > 0 && getEditorScene()) {
     window.requestAnimationFrame(() => getEditorScene()?.focusEntityIds(result.focusIds))
   }
   return { ...result, scene: sceneSummary() }
@@ -177,9 +178,13 @@ function errorResult(message: string) {
 function entitySummary(entity: Entity) {
   const base: Record<string, unknown> = { id: entity.id, kind: entity.kind }
   if (entity.kind !== 'opening') base.levelId = entity.levelId
+  else {
+    const wall = useEditor.getState().doc.entities[entity.wallId]
+    if (wall?.kind === 'wall') base.levelId = wall.levelId
+  }
   if (entity.kind === 'object') {
     base.modelId = entity.modelId
-    base.name = modelName(entity.modelId)
+    base.name = objectModel(entity.modelId)?.name ?? entity.modelId
     base.x = entity.x
     base.z = entity.z
     base.rot = entity.rot
@@ -194,7 +199,7 @@ function entitySummary(entity: Entity) {
     base.w = entity.w
     base.d = entity.d
     base.rot = entity.rot
-    base.style = entity.kind === 'slab' ? entity.style : entity.style
+    base.style = entity.style
     if (entity.kind === 'slab') base.holeCount = (entity.holes ?? []).length
   } else if (entity.kind === 'wall') {
     base.a = entity.a
@@ -203,6 +208,7 @@ function entitySummary(entity: Entity) {
     base.color = entity.color
   } else if (entity.kind === 'path') {
     base.pathType = entity.pathType
+    base.style = entity.style
     base.points = entity.points
     base.width = entity.width
     base.closed = entity.closed
@@ -218,6 +224,8 @@ function entitySummary(entity: Entity) {
   } else if (entity.kind === 'opening') {
     base.type = entity.type
     base.wallId = entity.wallId
+    base.offset = entity.offset
+    base.sill = entity.sill
     base.style = entity.style
     base.width = entity.width
     base.height = entity.height
@@ -285,16 +293,6 @@ function asPoint(value: unknown): Vec2 | null {
   return [Math.min(280, Math.max(-280, x)), Math.min(280, Math.max(-280, z))]
 }
 
-function asPointList(value: unknown): Vec2[] | null {
-  if (!Array.isArray(value)) return null
-  const points: Vec2[] = []
-  for (const entry of value.slice(0, 40)) {
-    const point = asPoint(entry)
-    if (point) points.push(point)
-  }
-  return points.length >= 2 ? points : null
-}
-
 function asVec3(value: unknown): [number, number, number] | null {
   if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) return null
   return [value[0], value[1], value[2]]
@@ -333,12 +331,13 @@ function levelIdFromArgs(args: Args): string {
     : state.doc.activeLevelId
 }
 
-function findLevel(args: Args) {  const state = useEditor.getState()
+function findLevel(args: Args) {
+  const state = useEditor.getState()
   if (typeof args.levelId === 'string') {
     return state.doc.levels.find((level) => level.id === args.levelId) ?? null
   }
   if (typeof args.index === 'number') {
-    return state.doc.levels[Math.round(num(args.index, 0, 0, state.doc.levels.length - 1))] ?? null
+    return state.doc.levels[args.index] ?? null
   }
   return state.doc.levels.find((level) => level.id === state.doc.activeLevelId) ?? null
 }
@@ -595,7 +594,7 @@ function buildEntityPatch(entity: Entity, args: Args): EntityPatchOutcome {
   if (entity.kind === 'path') {
     const next: PathEntity = {
       ...entity,
-      points: args.points !== undefined ? asPointList(args.points) ?? entity.points : entity.points,
+      points: Array.isArray(args.points) ? args.points.map(point => asPoint(point)!) : entity.points,
       width: args.width !== undefined ? num(args.width, entity.width, 0.1, 45) : entity.width,
       style: typeof args.style === 'string' ? args.style.slice(0, 30) : entity.style,
       sidewalk: args.sidewalk !== undefined ? bool(args.sidewalk, entity.sidewalk) : entity.sidewalk,
@@ -666,7 +665,8 @@ export const MCP_TOOLS: McpToolSpec[] = [
       properties: {
         includeEntities: { type: 'boolean', description: 'Include entity list (default false).' },
         includeCirculation: { type: 'boolean', description: 'Run read-only geometric stair connectivity, support, wall collision and 2 m headroom checks, including building interiors (default false).' },
-        entityLimit: { type: 'number', description: 'Max entities to return (default 300, max 1000).' },
+        entityLimit: { type: 'integer', minimum: 1, maximum: 1000, description: 'Max entities to return (default 300, max 1000).' },
+        entityOffset: { type: 'integer', minimum: 0, description: 'Skip this many filtered entities for pagination.' },
         levelId: { type: 'string', description: 'Only entities on this level (openings follow their wall).' },
         kind: { type: 'string', description: 'Only this entity kind: wall/opening/object/path/slab/roof/building.' },
         modelId: { type: 'string', description: 'Only objects with this catalog/custom model id.' },
@@ -821,7 +821,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
           items: { type: 'string', enum: captureViewNames() },
           description: 'Preset viewpoints. Default: current + overview.',
         },
-        ring: { type: 'number', minimum: 2, maximum: 16, description: 'Capture N evenly spaced orbit views.' },
+        ring: { type: 'integer', minimum: 2, maximum: 16, description: 'Capture N evenly spaced orbit views.' },
         elevation: { type: 'number', minimum: 4, maximum: 86, description: 'Ring camera elevation in degrees (default 30).' },
         distance: { type: 'number', description: 'Camera distance in metres; defaults to fit the target.' },
         maxSize: { type: 'number', description: 'Longest edge per image, default 1024.' },
@@ -1003,7 +1003,8 @@ export const MCP_TOOLS: McpToolSpec[] = [
       required: ['pathType'],
       properties: {
         pathType: { type: 'string', enum: ['road', 'river', 'bridge', 'footpath', 'fence'] },
-        points: { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }, maxItems: 24 },
+        style: { type: 'string', description: 'Fence: wood, metal, hedge, stone. Footpath: stone, gravel. Road: urban, stone.' },
+        points: { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }, minItems: 2, maxItems: 24 },
         width: { type: 'number' },
         closed: { type: 'boolean' },
         sidewalk: { type: 'boolean' },
@@ -1074,7 +1075,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
     inputSchema: {
       type: 'object',
       required: ['index'],
-      properties: { index: { type: 'number', minimum: 0 } },
+      properties: { index: { type: 'integer', minimum: 0 } },
     },
   },
   {
@@ -1085,7 +1086,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       properties: {
         levelId: { type: 'string' },
-        index: { type: 'number', minimum: 0 },
+        index: { type: 'integer', minimum: 0 },
         name: { type: 'string' },
         elevation: { type: 'number', minimum: -20, maximum: 300 },
       },
@@ -1100,7 +1101,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       properties: {
         levelId: { type: 'string' },
-        index: { type: 'number', minimum: 0 },
+        index: { type: 'integer', minimum: 0 },
         withFurniture: { type: 'boolean' },
       },
     },
@@ -1113,7 +1114,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       properties: {
         levelId: { type: 'string' },
-        index: { type: 'number', minimum: 0 },
+        index: { type: 'integer', minimum: 0 },
       },
     },
   },
@@ -1208,7 +1209,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
         sill: { type: 'number' },
         openAngle: { type: 'number', minimum: -135, maximum: 135 },
         hinge: { type: 'string', enum: ['left', 'right'] },
-        points: { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }, maxItems: 40 },
+        points: { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }, minItems: 2, maxItems: 40 },
         sidewalk: { type: 'boolean' },
         lanes: { type: 'number', enum: [2, 4] },
         bridgeHeight: { type: 'number' },
@@ -1423,7 +1424,7 @@ export const MCP_TOOLS: McpToolSpec[] = [
       type: 'object',
       required: ['actions'],
       properties: {
-        actions: { type: 'array', items: { type: 'object' }, maxItems: 24 },
+        actions: { type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 24 },
         allowDestructive: { type: 'boolean' },
       },
     },
@@ -1538,8 +1539,30 @@ function runSingle(action: AiAction, reply: string, allowDestructive = false) {
   return executeForMcp([action], reply, allowDestructive)
 }
 
+const pathStyles: Record<PathEntity['pathType'], string[]> = {
+  road: ['urban', 'stone'], bridge: ['urban'], river: ['river'],
+  fence: ['wood', 'metal', 'hedge', 'stone'], footpath: ['stone', 'gravel'],
+}
+
+function validateToolArgs(name: string, args: Args, path = name) {
+  const spec = MCP_TOOLS.find(tool => tool.name === name)
+  if (!spec) return
+  validateArgument(spec.inputSchema, args, path)
+  if (name !== 'get_scene' && args.levelId !== undefined && !findLevel(args)) throw new Error(`${path} 未知 levelId。`)
+  const entity = name === 'update_entity' ? useEditor.getState().doc.entities[str(args.id)] : undefined
+  const pathType = name === 'draw_path' ? args.pathType as PathEntity['pathType']
+    : entity?.kind === 'path' ? entity.pathType : undefined
+  if (pathType && args.style !== undefined && !pathStyles[pathType].includes(str(args.style))) {
+    throw new Error(`${path} 的 ${pathType} 样式可选值为 ${pathStyles[pathType].join(', ')}。`)
+  }
+  if (name === 'draw_path' && args.closed && Array.isArray(args.points) && args.points.length < 3) {
+    throw new Error(`${path} 闭合路径至少需要 3 个控制点。`)
+  }
+}
+
 export async function runMcpTool(name: string, args: Args): Promise<unknown> {
   try {
+    validateToolArgs(name, args)
     switch (name) {
       case 'get_scene': {
         const context = getContext()
@@ -1560,7 +1583,8 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           if (levelFilter && levelOf(entity) !== levelFilter) return false
           return true
         })
-        const entities = includeEntities ? filtered.slice(0, limit).map(entitySummary) : undefined
+        const offset = num(args.entityOffset, 0, 0, filtered.length)
+        const entities = includeEntities ? filtered.slice(offset, offset + limit).map(entitySummary) : undefined
         return toolResult({
           context,
           perf: useRuntime.getState().perf,
@@ -1578,6 +1602,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           entities,
           entityTotal: filtered.length,
           entityLimit: limit,
+          entityOffset: offset,
         })
       }
       case 'get_entity': {
@@ -1634,7 +1659,10 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
           mountHeight: model.mountHeight,
           exterior: model.exterior,
         }))
-        const custom = useEditor.getState().doc.customAssets.map((asset) => ({
+        const custom = useEditor.getState().doc.customAssets.filter(asset =>
+          (!category || category === 'custom') && (!placement || placement === 'any') &&
+          (!query || `${asset.id} ${asset.name}`.toLowerCase().includes(query))
+        ).map((asset) => ({
           id: asset.id,
           name: asset.name,
           category: 'custom',
@@ -2010,6 +2038,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         }
         const result = cutFloorOpening(cutInput)
         if ('error' in result) return errorResult(result.error)
+        if (!result.holes) return toolResult(result, '已有洞口覆盖该位置，无需重复开洞。')
         const levelNames = result.levels
           .map((id) => useEditor.getState().doc.levels.find((level) => level.id === id)?.name ?? id)
           .join('、')
@@ -2055,12 +2084,11 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
               z,
               rot,
               scale,
+              scaleY,
             },
             `MCP place_model ${modelId}`,
           )
           if (scaleY !== 1 && result.ok && result.focusIds[0]) {
-            useEditor.getState().updateEntity(result.focusIds[0], { scaleY }, false)
-            result.scene = sceneSummary()
             result.summary = `${result.summary ?? ''}（高度缩放 ${scaleY.toFixed(2)}）`
           }
           return result
@@ -2079,16 +2107,13 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         if (!['road', 'river', 'bridge', 'footpath', 'fence'].includes(pathType)) {
           return errorResult('pathType 必须是 road/river/bridge/footpath/fence。')
         }
-        const points = Array.isArray(args.points)
-          ? (args.points as unknown[][])
-              .filter((point) => Array.isArray(point) && point.length >= 2)
-              .map((point) => [num(point[0], 0, -270, 270), num(point[1], 0, -270, 270)] as [number, number])
-          : undefined
+        const points = args.points as Vec2[] | undefined
         return runSingle(
           {
             type: 'draw_path',
             pathType,
-            points: points && points.length >= 2 ? points : undefined,
+            points,
+            style: str(args.style) || undefined,
             width: args.width === undefined ? undefined : num(args.width, 6, 0.1, 40),
             closed: bool(args.closed),
             sidewalk: args.sidewalk === undefined ? undefined : bool(args.sidewalk),
@@ -2140,7 +2165,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         return runSingle({ type: 'add_level', inheritSlabs: bool(args.inheritSlabs, true) }, 'MCP add_level')
       case 'set_active_level':
         return runSingle(
-          { type: 'set_active_level', index: num(args.index, 0, 0, 20) },
+          { type: 'set_active_level', index: args.index as number },
           'MCP set_active_level',
         )
       case 'update_level': {
@@ -2565,22 +2590,21 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         )
       }
       case 'apply_actions': {
-        if (!Array.isArray(args.actions) || args.actions.length === 0) {
-          return errorResult('actions 必须是非空数组。')
+        const actions: AiAction[] = []
+        for (const [index, action] of (args.actions as Args[]).entries()) {
+          const path = `actions[${index}].${str(action.type, '?')}`
+          // clear_level is authorized by allowDestructive on the enclosing plan.
+          if (action.type !== 'clear_level') validateToolArgs(str(action.type), action, path)
+          const warnings: string[] = []
+          const normalized = normalizeAction(action, warnings)
+          if (!normalized) return errorResult(`${path} 无效，未执行任何操作。${warnings.join('；')}`)
+          if (normalized.type === 'add_slab' && Array.isArray(action.holes) &&
+              (normalized.holes?.length ?? 0) !== action.holes.length) {
+            return errorResult(`${path} 需要有效的矩形洞口尺寸。`)
+          }
+          actions.push(normalized)
         }
-        const parsed = parsePlanContent(
-          JSON.stringify({ reply: 'MCP apply_actions', actions: args.actions }),
-          'local',
-        )
-        if (parsed.actions.length === 0) {
-          return errorResult(`没有可执行的动作。${parsed.warnings?.join('；') ?? ''}`)
-        }
-        const allow = bool(args.allowDestructive)
-        if (planHasDestructive(parsed) && !allow) {
-          return errorResult('计划包含危险操作，请传 allowDestructive=true。')
-        }
-        const result = executeForMcp(parsed.actions, 'MCP apply_actions', allow)
-        return result
+        return executeForMcp(actions, 'MCP apply_actions', bool(args.allowDestructive))
       }
       case 'save_project': {
         const path = str(args.path)
@@ -2612,6 +2636,7 @@ export async function runMcpTool(name: string, args: Args): Promise<unknown> {
         return toolResult(sceneSummary(), bool(args.sample) ? '已载入示例项目' : '已新建空白项目')
       }
       default:
+        if (name === 'find') return errorResult('find 是 CLI 命令。请调用 get_scene 并传入 {"includeEntities":true,"kind":"wall"} 等过滤条件。')
         return errorResult(`未知工具：${name}`)
     }
   } catch (error) {

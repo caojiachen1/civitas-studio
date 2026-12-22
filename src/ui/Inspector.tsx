@@ -799,7 +799,7 @@ function ObjectFields({ entity, update }: { entity: Extract<Entity, { kind: 'obj
       toast(result.error, 'warn')
       return
     }
-    toast(`已在 ${result.levels.length} 个楼层的 ${result.slabs.length} 块楼板上开洞`, 'success')
+    toast(result.holes ? `已在 ${result.levels.length} 个楼层的 ${result.slabs.length} 块楼板上开洞` : '已有洞口覆盖该位置，无需重复开洞。', 'success')
   }
   return (
     <>

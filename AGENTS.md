@@ -25,6 +25,8 @@ Expected JSON contains `"name": "civitas-studio"`. If port 8971 is busy, check `
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs status
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools   # must print 58 tools
 node .agents/skills/drive-civitas-studio/scripts/civitas.mjs scene --brief
+node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools get_scene  # check entityOffset
+node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools draw_path  # check style
 ```
 
 5. Register the MCP server in the client when it supports MCP config:
@@ -40,7 +42,7 @@ node .agents/skills/drive-civitas-studio/scripts/civitas.mjs scene --brief
 }
 ```
 
-REST mirror: `POST http://127.0.0.1:8971/api/tools/<tool>` with a JSON body. No MCP client is required.
+REST mirror: `POST http://127.0.0.1:8971/api/tools/<tool>` with a UTF-8 JSON object body. Check `ok` even on HTTP 200. `find` is a CLI shortcut for `get_scene` with `includeEntities:true`. In Windows PowerShell 5.1, use [the stdin and REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) to preserve JSON quotes and Chinese characters. Pin `CIVITAS_URL` when multiple instances are running.
 
 ## Goal B — import the bundled skill
 
@@ -63,7 +65,7 @@ The skill is already inside the repository at `.agents/skills/drive-civitas-stud
 npm run skill:install
 ```
 
-This copies the project skill to `~/.agents/skills/drive-civitas-studio` (Windows: `C:\Users\<you>\.agents\skills\drive-civitas-studio`) and replaces an older copy there. This is the same generic directory used by other Agent Skills. Options:
+This copies the project skill to `~/.agents/skills/drive-civitas-studio` (Windows: `C:\Users\<you>\.agents\skills\drive-civitas-studio`) and updates only the bundled files, preserving local screenshots and other outputs. This is the same generic directory used by other Agent Skills. Options:
 
 ```bash
 node scripts/install-skill.mjs --dry-run

@@ -54,6 +54,7 @@ export function cutFloorOpening(
     Math.min(hole.w, hole.d) < 0.2 || Math.max(hole.w, hole.d) > 40) return { error: '洞口坐标或尺寸无效。' }
 
   const affected: SlabEntity[] = []
+  let alreadyOpen = false
   for (const level of targets) {
     const slabs = Object.values(doc.entities).filter(
       (entity): entity is SlabEntity => entity.kind === 'slab' && entity.levelId === level.id,
@@ -61,7 +62,10 @@ export function cutFloorOpening(
     for (const slab of slabs) {
       const existing = slab.holes ?? []
       if (!slabHoleFits(slab, hole)) continue
-      if (existing.some((other) => holeContains(other, hole))) continue
+      if (existing.some((other) => holeContains(other, hole))) {
+        alreadyOpen = true
+        continue
+      }
       const candidate = { ...slab, holes: [...existing, { ...hole, id: uid('hole') }] }
       const error = checkSlabHoles(candidate)
       if (error) return { error }
@@ -70,6 +74,7 @@ export function cutFloorOpening(
   }
 
   if (affected.length === 0) {
+    if (alreadyOpen) return { slabs: [], levels: [], holes: 0 }
     return { error: '该位置没有完全覆盖这个洞口的楼板；请缩小洞口或移动到楼板中部。' }
   }
 

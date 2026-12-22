@@ -170,8 +170,6 @@ function shotLabel(name: string) {
 function captureAt(
   label: string,
   options: SceneCaptureOptions,
-  eye: Vec3Tuple,
-  target: Vec3Tuple,
 ): SceneShot {
   const scene = getEditorScene()
   if (!scene) throw new Error('场景尚未就绪。')
@@ -182,8 +180,8 @@ function captureAt(
     data: image.base64,
     width: image.width,
     height: image.height,
-    eye,
-    target,
+    eye: image.eye,
+    target: image.target,
   }
 }
 
@@ -202,7 +200,7 @@ export async function captureViews(request: CaptureRequest = {}): Promise<{
   const ring = Math.max(0, Math.min(16, Math.round(request.ring ?? 0)))
   const shots: SceneShot[] = []
   const labels = new Set<string>()
-  const camera = scene.getCameraPosition()
+  const current = () => captureAt('current', { maxSize, clean, format: 'jpeg' })
 
   const push = (shot: SceneShot) => {
     if (labels.has(shot.label)) return
@@ -210,20 +208,12 @@ export async function captureViews(request: CaptureRequest = {}): Promise<{
     shots.push(shot)
   }
 
-  if (request.includeCurrent || names.includes('current')) {
-    push(
-      captureAt('current', { maxSize, clean, format: 'jpeg' }, camera, [
-        focus.center[0],
-        focus.center[1],
-        focus.center[2],
-      ]),
-    )
-  }
+  if (request.includeCurrent || names.includes('current')) push(current())
 
   for (const name of names) {
     if (name === 'current') continue
     const eye = presetEye(name, focus.center, distance)
-    push(captureAt(shotLabel(name), { eye, target: focus.center, maxSize, clean }, eye, focus.center))
+    push(captureAt(shotLabel(name), { eye, target: focus.center, maxSize, clean }))
   }
 
   if (ring > 0) {
@@ -235,23 +225,15 @@ export async function captureViews(request: CaptureRequest = {}): Promise<{
         captureAt(
           `ring-${Math.round(azimuth)}`,
           { eye, target: focus.center, maxSize, clean },
-          eye,
-          focus.center,
         ),
       )
     }
   }
 
   if (shots.length === 0) {
-    push(
-      captureAt('current', { maxSize, clean, format: 'jpeg' }, camera, [
-        focus.center[0],
-        focus.center[1],
-        focus.center[2],
-      ]),
-    )
+    push(current())
     const eye = presetEye('overview', focus.center, distance)
-    push(captureAt('overview', { eye, target: focus.center, maxSize, clean }, eye, focus.center))
+    push(captureAt('overview', { eye, target: focus.center, maxSize, clean }))
   }
 
   return { shots, focus }

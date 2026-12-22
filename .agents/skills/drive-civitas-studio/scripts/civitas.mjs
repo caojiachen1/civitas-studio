@@ -17,16 +17,16 @@ Usage:
   node civitas.mjs status
   node civitas.mjs scene [--entities] [--circulation] [--limit 200] [--brief]
   node civitas.mjs find [--kind building|wall|opening|object|path|slab|roof] [--model ID] [--level ID] [--query TEXT]
-  node civitas.mjs tools
-  node civitas.mjs call <tool> [json|@file] [--brief]
-  node civitas.mjs batch <file.json>
+  node civitas.mjs tools [tool]
+  node civitas.mjs call <tool> [json|@file|-] [--brief]
+  node civitas.mjs batch <file.json|->
   node civitas.mjs views [--id ID] [--x 0 --z 0] [--ring 8] [--views overview,top,north]
                          [--elevation 30] [--distance 30] [--max 900] [--current]
                          [--out shots]
   node civitas.mjs cameras
-  node civitas.mjs shot [json|@file] [--interior ID] [--style NAME] [--clean] [--png] [--max 1280] [--out shots]
-  node civitas.mjs styles [json|@file] [--interior ID] [--styles architectural,graphite,studio] [--max 1280] [--out shots]
-  node civitas.mjs render [json|@file] [--interior ID] [--light day|interior|sunset|overcast]
+  node civitas.mjs shot [json|@file|-] [--interior ID] [--style NAME] [--clean] [--png] [--max 1280] [--out shots]
+  node civitas.mjs styles [json|@file|-] [--interior ID] [--styles architectural,graphite,studio] [--max 1280] [--out shots]
+  node civitas.mjs render [json|@file|-] [--interior ID] [--light day|interior|sunset|overcast]
                           [--azimuth 156] [--elevation 40] [--exposure 0] [--samples 64]
                           [--max 1920] [--cpu] [--transparent] [--out shots]
   node civitas.mjs undo | redo | focus-all
@@ -37,6 +37,9 @@ Environment:
 
 Notes:
   - Uses local HTTP for tools and schema discovery. Desktop app must be running.
+  - Use - for UTF-8 JSON on stdin. Windows PowerShell 5.1 can strip inline quotes.
+    Example: '{"includeEntities":true,"kind":"wall"}' | node civitas.mjs call get_scene -
+  - find is a CLI shortcut for get_scene with includeEntities:true. Use tools <tool> for its schema.
   - shot and styles use the viewport. styles saves clean PNGs of all nine styles by default.
   - render requires the desktop Cycles integration and a local Blender installation.
   - Use cameras to look up an active-level entity ID, or pass {"eye":[2,2,3],"target":[0,1,0]}.
@@ -136,6 +139,7 @@ async function send(path, payload, timeout = 130000) {
 
 async function callTool(name, payload = {}) {
   if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Invalid tool name: ${name}`)
+  if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new Error('Expected a JSON object')
   const cycles = name === 'get_screenshot' && payload.renderer === 'cycles'
   const json = await send('/api/tools/' + name, payload, cycles ? 1810000 : 130000)
   if (json.ok === false) {
@@ -182,21 +186,18 @@ function printResult(json, brief = false) {
     console.log(JSON.stringify({ ...base, dataKeys: keys, circulation }, null, 2))
     return
   }
-  const payload = stripImageData(json)
-  let text = JSON.stringify(payload, null, 2)
-  if (text.length > 24000) {
-    text = `${text.slice(0, 24000)}\n… output truncated (${text.length} chars). Use --brief or narrower args.`
-  }
-  console.log(text)
+  console.log(JSON.stringify(stripImageData(json), null, 2))
 }
 
 function parseJsonArgument(value) {
-  if (!value) return {}
-  if (value.startsWith('@')) {
-    const path = value.slice(1)
-    return JSON.parse(readFileSync(resolve(path), 'utf8').replace(/^\uFEFF/, ''))
+  if (value === undefined) return {}
+  const source = value === '-' ? readFileSync(0, 'utf8')
+    : value.startsWith('@') ? readFileSync(resolve(value.slice(1)), 'utf8') : value
+  try {
+    return JSON.parse(source.replace(/^\uFEFF/, ''))
+  } catch (error) {
+    throw new Error(`Invalid JSON: ${error.message}. Windows PowerShell may strip quotes. Pipe UTF-8 JSON to - or use "@file.json".`)
   }
-  return JSON.parse(value)
 }
 
 function numberFlag(flags, key) {
@@ -243,6 +244,8 @@ function saveImages(payload, outDir, style) {
 }
 
 function buildViewArgs(flags) {
+  const valid = ['id','x','y','z','distance','elevation','ring','max','maxSize','views','current','clean','noClean','out']
+  for (const key of Object.keys(flags)) if (!valid.includes(key)) throw new Error(`Unknown views flag --${key}`)
   const payload = {}
   if (flags.id) payload.id = String(flags.id)
   for (const key of ['x', 'y', 'z', 'distance', 'elevation', 'ring']) {
@@ -286,6 +289,12 @@ async function main() {
 
   if (command === 'tools') {
     const tools = await listTools()
+    if (positional.length) {
+      const tool = tools.find(t => t.name === positional[0])
+      if (!tool) throw new Error(`Unknown API tool: ${positional[0]}. Run tools to list names.`)
+      console.log(JSON.stringify(tool, null, 2))
+      return
+    }
     console.log(`${tools.length} tools`)
     console.log(tools.map((tool) => tool.name).join('\n'))
     return
@@ -304,40 +313,35 @@ async function main() {
   }
 
   if (command === 'find') {
-    const json = await callTool('get_scene', {
-      includeEntities: true, entityLimit: 1000, kind: flags.kind, modelId: flags.model, levelId: flags.level,
-    })
-    const entities = json.data?.entities ?? []
-    if (json.data?.entityTotal > entities.length) console.error(`Only the first ${entities.length} of ${json.data.entityTotal} entities searched. Narrow --kind, --model or --level.`)
-    const query = typeof flags.query === 'string' ? flags.query.toLowerCase() : ''
-    const filtered = entities.filter(entity => !query || JSON.stringify(entity).toLowerCase().includes(query))
-    const limit = Math.max(1, Math.min(1000, numberFlag(flags, 'limit') ?? 200))
-    console.log(
-      JSON.stringify(
-        filtered.slice(0, limit).map((entity) => ({
-          id: entity.id,
-          kind: entity.kind,
-          name: entity.name,
-          modelId: entity.modelId,
-          x: entity.x,
-          z: entity.z,
-          floors: entity.floors,
-          pathType: entity.pathType,
-          type: entity.type,
-        })),
-        null,
-        2,
-      ),
-    )
-    if (filtered.length > limit) {
-      console.error(`(${filtered.length - limit} more matches omitted; raise --limit)`)
+    const query = flags.query?.toLowerCase()
+    const limit = Math.max(1, Math.trunc(numberFlag(flags, 'limit') ?? 200))
+    const matches = []
+    let offset = 0
+    while (matches.length <= limit) {
+      const { data } = await callTool('get_scene', {
+        includeEntities: true, entityLimit: 1000, entityOffset: offset,
+        kind: flags.kind, modelId: flags.model, levelId: flags.level,
+      })
+      const entities = data.entities ?? []
+      if (offset && data.entityOffset !== offset) throw new Error('Scene changed during pagination. Retry find.')
+      for (const entity of entities) {
+        if (!query || JSON.stringify(entity).toLowerCase().includes(query)) matches.push(entity)
+      }
+      offset += entities.length
+      if (!entities.length || offset >= data.entityTotal) break
+      if (data.entityOffset === undefined) {
+        console.error(`Older desktop build: searched only ${offset} of ${data.entityTotal} entities. Narrow filters or update.`)
+        break
+      }
     }
+    console.log(JSON.stringify(matches.slice(0, limit), null, 2))
+    if (matches.length > limit) console.error('More matches omitted. Raise --limit.')
     return
   }
 
   if (command === 'call') {
     const tool = positional[0]
-    if (!tool) throw new Error('Usage: call <tool> [json|@file] [--brief]')
+    if (!tool || positional.length > 2) throw new Error('Usage: call <tool> [json|@file|-] [--brief]')
     const payload = parseJsonArgument(positional[1])
     const json = await callTool(tool, payload)
     printResult(json, Boolean(flags.brief))
@@ -346,10 +350,10 @@ async function main() {
 
   if (command === 'batch') {
     const file = positional[0]
-    if (!file) throw new Error('Usage: batch <file.json>')
-    const parsed = parseJsonArgument('@' + file)
+    if (!file || positional.length !== 1) throw new Error('Usage: batch <file.json|->')
+    const parsed = parseJsonArgument(file === '-' ? '-' : '@' + file)
     const payload = Array.isArray(parsed) ? { actions: parsed } : parsed
-    if (!Array.isArray(payload.actions)) throw new Error('Batch file must be an array or {actions:[...],allowDestructive?}')
+    if (!Array.isArray(payload?.actions)) throw new Error('Batch file must be an array or {actions:[...],allowDestructive?}')
     const json = await callTool('apply_actions', payload)
     printResult(json, false)
     return

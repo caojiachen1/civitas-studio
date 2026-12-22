@@ -115,7 +115,7 @@ Open the panel with the plug icon in the top bar (or `Ctrl+K` → MCP tab) to se
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /mcp` | MCP Streamable HTTP — JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`). `GET /mcp` opens the SSE stream, `DELETE /mcp` closes it. |
+| `POST /mcp` | MCP Streamable HTTP — JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`). `GET /mcp` provides SSE keepalives. Close the client stream to disconnect. This stateless server acknowledges `DELETE /mcp`. |
 | `GET /api` | Discovery document: name, version, transport, endpoints, auth mode. |
 | `POST /api/tools/<name>` | Plain REST call for a single tool — no MCP client required. |
 
@@ -138,6 +138,23 @@ curl -X POST http://127.0.0.1:8971/api/tools/build_room \
   -d '{"roomType":"bedroom","width":5,"depth":4.5,"furnish":true}'
 ```
 
+### Windows PowerShell 5.1
+
+From the repository root, check the running desktop app before editing. If several instances are running, set `$env:CIVITAS_URL` to the intended loopback URL shown in the plug panel. PowerShell can remove double quotes from inline JSON passed to native commands. Use UTF-8 stdin or a quoted file argument such as `"@request.json"`.
+
+```powershell
+$cli = '.agents/skills/drive-civitas-studio/scripts/civitas.mjs'
+[Console]::OutputEncoding = $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+node $cli status
+node $cli tools draw_path
+node $cli scene --brief
+'{"includeEntities":true,"kind":"wall"}' | node $cli call get_scene -
+node $cli find --kind opening
+'{"eye":[12,6,17],"target":[0,1,0]}' | node $cli shot - --clean --png --out shots
+```
+
+`tools <name>` prints the running app's input schema. Check for `draw_path.style` and `get_scene.entityOffset` in the schema when identifying older builds with 58 tools. The CLI command `find` uses `get_scene` and pages through results. REST and MCP clients call `get_scene` with `includeEntities:true` and optional `kind`, `levelId`, `modelId`, `entityOffset` and `entityLimit`. [PowerShell REST examples](.agents/skills/drive-civitas-studio/references/workflows.md#windows-powershell-51) cover Chinese text and image decoding.
+
 ### Tools (58)
 
 | Group | Tools |
@@ -152,9 +169,11 @@ curl -X POST http://127.0.0.1:8971/api/tools/build_room \
 | Files & project | `save_project` `open_project` `new_project` `set_project_name` `import_model` `export_scene` |
 | Settings | `set_settings` `set_quality` `set_visual_style` |
 
-Every tool returns `{ ok, summary?, data?, scene, error? }` (`apply_actions` also reports `created` / `focusIds`), so an agent can read back the new entity counts and immediately screenshot the result for a visual feedback loop. `get_scene` also returns the live camera, settings and undo/redo labels; `get_entity` returns all editable fields plus bounds.
+Check the REST result's `ok` field even on HTTP 200. MCP clients can check `result.isError` and read `result.structuredContent`. Editor results include `scene` and may include `summary`, `data` or `error`. Action plans report `created`, `focusIds` and `warnings` at the top level. Malformed requests can fail before reaching the editor and have no scene. `get_scene` also returns the live camera, settings and undo/redo labels; `get_entity` returns all editable fields plus bounds.
 
 `set_camera` and the `view` argument of `get_screenshot` accept `parallel` for orthographic projection. `set_settings` accepts `visualStyle` (including `architectural` and `hiddenLine`), `lineWeight` (0.7, 1 or 1.65), `lengthUnit` (`mm` or `m`), `gridStepMm`, `showDimensions`, `joinWallEnds`, `planSite` and `sectionHeight` (positive metres above the active level, or null to clear). `update_entity` respects the joined endpoint setting for wall edits and uses the same geometry checks as the Inspector. It accepts kind-aware fields for every entity type (wall endpoints/height/thickness/color, opening style/offset/sill/openAngle/hinge, object x/z/offsetY/rot/scale/scaleX/scaleY/scaleZ, slab/roof dimensions and finish, path control points/lanes/railings, building x/z/rot). Slabs support real world-space holes; `add_slab` can cut them directly and `cut_floor_opening` cuts the slab above a stair/escalator (or every level above an elevator) using the object's exact footprint when given `objectId`. The Inspector's stairwell buttons and slab hole editor use the same exact-footprint logic. `add_wall` accepts an optional stable `id` so a single `apply_actions` plan can draw walls and then cut doors/windows into them atomically.
+
+For a hedge, call `draw_path` with `{"pathType":"fence","style":"hedge","points":[[0,0],[8,0]]}` on free ground. Read back `data.entity.style` with `get_entity`. Omitting points enables automatic placement. Explicit paths require 2–24 valid coordinate pairs and closed paths require at least three. An invalid action or more than 24 actions rejects the whole batch.
 
 ### Seeing the scene
 
@@ -164,7 +183,7 @@ Every tool returns `{ ok, summary?, data?, scene, error? }` (`apply_actions` als
 | `capture_views` | Multi-angle capture: `views: ["overview","top","north","east","south","west",corners]`, `ring: 8` for an 8-direction orbit, optional `id`/`x,y,z` target, `distance`, `elevation`, `maxSize`. Each image carries a label plus camera eye/target. |
 | `set_camera` | Move the live camera (`target/distance/azimuth/polar`, `eye`, `top=true`, `focusId`). |
 
-Images are returned as **native MCP image content blocks** (`type: "image"`), followed by a text/structured copy of the result with the base64 removed and a `bytes` hint. REST callers still receive the full base64 inside `data.images[]`.
+Images are returned as **native MCP image content blocks** (`type: "image"`), followed by a text/structured copy of the result with the base64 removed and the decoded byte count. REST callers decode `data.images[i].data` as base64 and use `data.images[i].mime` for the file type.
 
 ```bash
 # Look at a building from eight angles, then read back the geometry
@@ -187,7 +206,7 @@ This repository ships a complete skill for agents that should operate the app:
 ```
 
 - **Project-level** — the skill lives in the generic `.agents/skills/` directory. Agents that support the Agent Skills convention can load it directly; otherwise point them at `SKILL.md` or install the user-level copy.
-- **Install for all projects** — `npm run skill:install` copies it to `~/.agents/skills/drive-civitas-studio` (optional `--target <dir>`, `--dry-run`).
+- **Install for all projects** — `npm run skill:install` updates the four bundled files in `~/.agents/skills/drive-civitas-studio` and keeps other files such as screenshots (optional `--target <dir>`, `--dry-run`).
 - **Other runtimes** — read `SKILL.md` directly and use `scripts/civitas.mjs` or the raw REST/MCP endpoints; no installation required.
 - **AI receiving this repo** — read `AGENTS.md` for the complete handoff: start the desktop app, wait for MCP, install the skill, and verify with `node .agents/skills/drive-civitas-studio/scripts/civitas.mjs tools` (must print 58 tools).
 
@@ -196,7 +215,7 @@ This repository ships a complete skill for agents that should operate the app:
 - **Local clients** — the listener binds `127.0.0.1` and accepts the loopback IP or localhost with the active port as Host. Browser requests that supply an Origin must match that HTTP origin.
 - **Optional bearer token** — send `Authorization: Bearer <token>` or `X-Mcp-Token`. An empty token allows local clients without authentication. Configure a token for shared machines.
 - **Whitelisted actions, never code** — the server accepts only the validated tool/action schemas above. There is no endpoint that evaluates scripts.
-- **Destructive calls need an explicit opt-in** — `clear_level`, `new_project` and `open_project` (and any `apply_actions` plan containing `clear_level`) fail unless you pass `confirm=true`; the editor also shows a confirmation dialog.
+- **Destructive calls need an explicit opt-in** — obtain user confirmation and save before replacing a project. Direct calls to `clear_level`, `new_project` and `open_project` require `confirm:true`. A batch containing `clear_level` requires `allowDestructive:true` on the plan. The API executes authorized calls without an additional UI prompt.
 - **Your LLM key stays local** — the AI provider key lives in local app storage only, is never written into `.civitas` or exported scene files, and desktop inference goes through the Rust proxy.
 - If the configured port is busy, startup tries the next ports (up to 24) and the panel shows the port actually in use. Requests time out after 120 s, with 1800 s allowed for Cycles renders.
 
